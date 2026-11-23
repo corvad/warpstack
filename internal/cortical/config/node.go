@@ -65,6 +65,26 @@ func FromCluster(c *warpstackv1.ClusterConfig, provider string, d Discovered) (*
 			n.SetCommunities(site.GetCommunities())
 		}
 	}
+	n.SetTimeServers(TimeServers(c, name))
+	if jobs := JobsFor(c, name); len(jobs) > 0 {
+		n.SetJobs(jobs)
+		k := &warpstackv1.Containers{}
+		k.SetGvisorRelease(c.GetContainers().GetGvisorRelease())
+		k.SetGvisorSha512(c.GetContainers().GetGvisorSha512())
+		if k.GetGvisorRelease() == "" {
+			k.SetGvisorRelease(DefaultGVisorRelease)
+		}
+		n.SetContainers(k)
+	}
+	if c.HasRelease() {
+		r := &warpstackv1.Release{}
+		r.SetPublicKey(c.GetRelease().GetPublicKey())
+		r.SetPort(c.GetRelease().GetPort())
+		if r.GetPort() == 0 {
+			r.SetPort(DefaultReleasePort)
+		}
+		n.SetRelease(r)
+	}
 	return n, nil
 }
 
