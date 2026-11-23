@@ -30,6 +30,12 @@ message Container {
     repeated Mount mounts = 6;
     Resources resources = 7;
     HealthCheck health = 8;
+    repeated File files = 9;
+}
+
+message File {
+    string path = 1;
+    string content = 2;
 }
 
 message Env {
