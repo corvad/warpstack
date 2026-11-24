@@ -1,5 +1,5 @@
 $TTL 300
-@    IN SOA  ns1.as401144.net. hostmaster.as401144.net. 2026112301 3600 600 1209600 300
+@    IN SOA  ns1.as401144.net. hostmaster.as401144.net. 2026113002 3600 600 1209600 300
 @    IN NS   ns1.as401144.net.
 @    IN NS   ns2.as401144.net.
 ns1  IN A    23.165.68.1
@@ -18,3 +18,9 @@ bom  IN A    65.20.73.188
 del  IN A    139.84.163.6
 sin  IN A    139.180.157.181
 syd  IN A    139.180.163.94
+lax  IN A    45.45.217.10
+nrt  IN A    167.104.165.232
+@    IN A    23.165.68.3
+@    IN AAAA 2602:81e:e000::3
+web  IN A    23.165.68.3
+web  IN AAAA 2602:81e:e000::3
