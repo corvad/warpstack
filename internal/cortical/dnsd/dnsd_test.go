@@ -92,6 +92,17 @@ func TestServer(t *testing.T) {
 		}
 	})
 
+	t.Run("any is minimal over udp", func(t *testing.T) {
+		r := query(t, "udp", "example.org.", dns.TypeANY)
+		if r.Rcode != dns.RcodeSuccess || len(r.Answer) != 1 || dns.RRToType(r.Answer[0]) != dns.TypeA {
+			t.Errorf("udp: rcode=%d answers=%v, want only the A record", r.Rcode, r.Answer)
+		}
+		r = query(t, "tcp", "example.org.", dns.TypeANY)
+		if r.Rcode != dns.RcodeSuccess || len(r.Answer) != 4 {
+			t.Errorf("tcp: rcode=%d answers=%d, want A, two NS and SOA", r.Rcode, len(r.Answer))
+		}
+	})
+
 	t.Run("mixed case name", func(t *testing.T) {
 		r := query(t, "udp", "ExAmPlE.oRg.", dns.TypeA)
 		if r.Rcode != dns.RcodeSuccess || len(r.Answer) != 1 {

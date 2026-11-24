@@ -4,10 +4,15 @@ import (
 	"context"
 	"encoding/hex"
 	"io"
+	"net/netip"
+	"slices"
 	"sync/atomic"
+	"time"
 
 	"codeberg.org/miekg/dns"
 	"codeberg.org/miekg/dns/dnsutil"
+
+	"github.com/corvad/warpstack/internal/cortical/metrics"
 )
 
 const (
@@ -20,10 +25,11 @@ type Handler struct {
 	dir      string
 	nodeName string
 	store    atomic.Pointer[Store]
+	limiter  *limiter
 }
 
 func NewHandler(dir, nodeName string) (*Handler, error) {
-	h := &Handler{dir: dir, nodeName: nodeName}
+	h := &Handler{dir: dir, nodeName: nodeName, limiter: newLimiter(limitInterval, limitBurst)}
 	if err := h.Reload(); err != nil {
 		return nil, err
 	}
@@ -47,6 +53,17 @@ func (h *Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 		return
 	}
 	qname, qtype := dnsutil.Question(r)
+	udp := w.RemoteAddr().Network() == "udp"
+	verdict := allowed
+	if udp {
+		if src, err := netip.ParseAddrPort(w.RemoteAddr().String()); err == nil {
+			verdict = h.limiter.check(src.Addr(), time.Now())
+		}
+		if verdict == dropped {
+			metrics.DNSLimited()
+			return
+		}
+	}
 	edns := r.UDPSize > 0
 	clientSize := int(r.UDPSize)
 	wantNSID := false
@@ -69,12 +86,22 @@ func (h *Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 		}
 	}
 
-	h.answer(r, dnsutil.Canonical(qname), qtype)
+	if verdict == slipped {
+		metrics.DNSLimited()
+		r.Truncated = true
+		if err := r.Pack(); err != nil {
+			return
+		}
+		io.Copy(w, r)
+		return
+	}
+
+	h.answer(r, dnsutil.Canonical(qname), qtype, udp)
 
 	if err := r.Pack(); err != nil {
 		return
 	}
-	if w.RemoteAddr().Network() == "udp" {
+	if udp {
 		limit := plainUDPSize
 		if edns {
 			limit = max(plainUDPSize, min(clientSize, serverUDPSize))
@@ -87,10 +114,11 @@ func (h *Handler) ServeDNS(ctx context.Context, w dns.ResponseWriter, r *dns.Msg
 			}
 		}
 	}
+	metrics.DNSResponse(w.RemoteAddr().Network(), int(r.Rcode))
 	io.Copy(w, r)
 }
 
-func (h *Handler) answer(m *dns.Msg, name string, qtype uint16) {
+func (h *Handler) answer(m *dns.Msg, name string, qtype uint16, minimalANY bool) {
 	zone := h.store.Load().find(name)
 	if zone == nil {
 		m.Rcode = dns.RcodeRefused
@@ -100,8 +128,16 @@ func (h *Handler) answer(m *dns.Msg, name string, qtype uint16) {
 	for hop := 0; hop < maxCNAMEHops; hop++ {
 		sets, exists := zone.lookup(name)
 		if qtype == dns.TypeANY && len(sets) > 0 {
-			for _, rrs := range sets {
-				m.Answer = append(m.Answer, rrs...)
+			types := make([]uint16, 0, len(sets))
+			for t := range sets {
+				types = append(types, t)
+			}
+			slices.Sort(types)
+			if minimalANY {
+				types = types[:1]
+			}
+			for _, t := range types {
+				m.Answer = append(m.Answer, sets[t]...)
 			}
 			return
 		}
