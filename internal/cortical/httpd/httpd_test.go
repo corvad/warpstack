@@ -1,0 +1,468 @@
+package httpd
+
+import (
+	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"io"
+	"log/slog"
+	"math/big"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/corvad/warpstack/internal/cortical/metrics"
+)
+
+const testHost = "example.org"
+
+func quiet() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func writeTestCert(t *testing.T, dir, host string, names []string, notAfter time.Time) *x509.CertPool {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: host},
+		DNSNames:     names,
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     notAfter,
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	writeFile(t, filepath.Join(dir, host, CertFile), string(certPEM))
+	writeFile(t, filepath.Join(dir, host, KeyFile), string(keyPEM))
+	pool := x509.NewCertPool()
+	pool.AppendCertsFromPEM(certPEM)
+	return pool
+}
+
+func newTestHandler(t *testing.T, withCert bool) (*Handler, *x509.CertPool) {
+	t.Helper()
+	web := filepath.Join(t.TempDir(), "www")
+	tlsDir := filepath.Join(t.TempDir(), "tls")
+	writeFile(t, filepath.Join(web, testHost, "index.html"), "<h1>home</h1>")
+	writeFile(t, filepath.Join(web, testHost, "docs", "index.html"), "docs")
+	writeFile(t, filepath.Join(web, testHost, "assets", "app.css"), "body{}")
+	writeFile(t, filepath.Join(web, testHost, ".git", "config"), "secret")
+	writeFile(t, filepath.Join(web, testHost, ".well-known", "security.txt"), "contact")
+	writeFile(t, filepath.Join(web, ".DS_Store"), "junk")
+	var pool *x509.CertPool
+	if withCert {
+		pool = writeTestCert(t, tlsDir, testHost, []string{testHost}, time.Now().Add(90*24*time.Hour))
+	}
+	h, err := NewHandler(Config{WebDir: web, TLSDir: tlsDir, NodeName: "tst"}, quiet())
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	return h, pool
+}
+
+func get(handler http.Handler, method, host, target string) *httptest.ResponseRecorder {
+	r := httptest.NewRequest(method, target, nil)
+	r.Host = host
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	return w
+}
+
+func TestValidHost(t *testing.T) {
+	cases := map[string]bool{
+		"example.org":         true,
+		"a-b.example.org":     true,
+		"xn--bcher-kva.de":    true,
+		"":                    false,
+		"Example.org":         false,
+		"example..org":        false,
+		"-a.example.org":      false,
+		"a-.example.org":      false,
+		"example.org.":        false,
+		"../etc":              false,
+		"exa mple.org":        false,
+		"example.org/evil":    false,
+		"a_b.example.org":     false,
+		"[2001:db8::1]":       false,
+		"example.org:443":     false,
+		"127.0.0.1":           true,
+		"localhost":           true,
+		"under_score":         false,
+		"é.example.org":       false,
+		"a.b.c.d.example.org": true,
+	}
+	for name, want := range cases {
+		if got := ValidHost(name); got != want {
+			t.Errorf("ValidHost(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+func TestServe(t *testing.T) {
+	h, _ := newTestHandler(t, false)
+	cases := []struct {
+		name   string
+		method string
+		host   string
+		target string
+		status int
+		body   string
+	}{
+		{"index", "GET", testHost, "/", 200, "<h1>home</h1>"},
+		{"host with port", "GET", testHost + ":80", "/", 200, "<h1>home</h1>"},
+		{"host case and dot", "GET", "Example.ORG.", "/", 200, "<h1>home</h1>"},
+		{"subdirectory index", "GET", testHost, "/docs/", 200, "docs"},
+		{"file", "GET", testHost, "/assets/app.css", 200, "body{}"},
+		{"well-known", "GET", testHost, "/.well-known/security.txt", 200, "contact"},
+		{"head", "HEAD", testHost, "/", 200, ""},
+		{"directory without index", "GET", testHost, "/assets/", 404, ""},
+		{"dot directory", "GET", testHost, "/.git/config", 404, ""},
+		{"missing file", "GET", testHost, "/nope.html", 404, ""},
+		{"unknown host", "GET", "other.example", "/", 404, ""},
+		{"empty host", "GET", "", "/", 404, ""},
+		{"post", "POST", testHost, "/", 405, ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w := get(h.HTTP(), c.method, c.host, c.target)
+			if w.Code != c.status {
+				t.Fatalf("status = %d, want %d", w.Code, c.status)
+			}
+			if c.status == 200 && c.method == "GET" && w.Body.String() != c.body {
+				t.Fatalf("body = %q, want %q", w.Body.String(), c.body)
+			}
+			if got := w.Header().Get("X-Served-By"); got != "tst" {
+				t.Fatalf("X-Served-By = %q, want tst", got)
+			}
+		})
+	}
+}
+
+func TestTraversalStaysInsideSite(t *testing.T) {
+	h, _ := newTestHandler(t, false)
+	outside := filepath.Join(h.cfg.WebDir, "..", "outside.txt")
+	writeFile(t, outside, "outside")
+	if err := os.Symlink(outside, filepath.Join(h.cfg.WebDir, testHost, "link.txt")); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/link.txt", "/../outside.txt", "/%2e%2e/outside.txt"} {
+		if w := get(h.HTTP(), "GET", testHost, target); w.Code == 200 {
+			t.Errorf("GET %s = 200 with body %q, want it refused", target, w.Body.String())
+		}
+	}
+}
+
+func TestRedirectWhenCertificateExists(t *testing.T) {
+	h, _ := newTestHandler(t, true)
+	w := get(h.HTTP(), "GET", testHost, "/docs/?a=1")
+	if w.Code != http.StatusPermanentRedirect {
+		t.Fatalf("status = %d, want 308", w.Code)
+	}
+	if got, want := w.Header().Get("Location"), "https://"+testHost+"/docs/?a=1"; got != want {
+		t.Fatalf("Location = %q, want %q", got, want)
+	}
+	if w := get(h.HTTPS(), "GET", testHost, "/"); w.Code != 200 {
+		t.Fatalf("https handler status = %d, want 200", w.Code)
+	}
+}
+
+func TestACMEChallenge(t *testing.T) {
+	const thumbprint = "6fXAG9VyG0IahirPEU2ZerUtItW2DHzDzD9wZaEKpqd"
+	h, _ := newTestHandler(t, true)
+	if w := get(h.HTTP(), "GET", testHost, challengePrefix+"token"); w.Code != http.StatusPermanentRedirect {
+		t.Fatalf("without a thumbprint: status = %d, want 308", w.Code)
+	}
+	h.cfg.ACMEThumbprint = thumbprint
+	for _, handler := range []http.Handler{h.HTTP(), h.HTTPS()} {
+		w := get(handler, "GET", testHost, challengePrefix+"tok-en_123")
+		if w.Code != 200 {
+			t.Fatalf("status = %d, want 200", w.Code)
+		}
+		if got, want := w.Body.String(), "tok-en_123."+thumbprint; got != want {
+			t.Fatalf("body = %q, want %q", got, want)
+		}
+		if got := w.Header().Get("Content-Type"); got != "text/plain" {
+			t.Fatalf("Content-Type = %q, want text/plain", got)
+		}
+	}
+	for _, target := range []string{challengePrefix, challengePrefix + "a.b", challengePrefix + "a/b", challengePrefix + strings.Repeat("a", maxTokenLength+1)} {
+		if w := get(h.HTTPS(), "GET", testHost, target); w.Code != 404 {
+			t.Errorf("GET %s = %d, want 404", target, w.Code)
+		}
+	}
+	if w := get(h.HTTP(), "GET", "other.example", challengePrefix+"token"); w.Code != 404 {
+		t.Errorf("unknown host: status = %d, want 404", w.Code)
+	}
+	if w := get(h.HTTP(), "POST", testHost, challengePrefix+"token"); w.Code == 200 {
+		t.Error("POST to the challenge path was answered")
+	}
+}
+
+func TestRedirectSite(t *testing.T) {
+	const from = "old.example"
+	h, _ := newTestHandler(t, false)
+	writeFile(t, filepath.Join(h.cfg.WebDir, from, RedirectFile), "https://"+testHost+"/\n")
+	writeFile(t, filepath.Join(h.cfg.WebDir, from, "index.html"), "never served")
+	writeTestCert(t, h.cfg.TLSDir, from, []string{from}, time.Now().Add(90*24*time.Hour))
+	h.cfg.ACMEThumbprint = "6fXAG9VyG0IahirPEU2ZerUtItW2DHzDzD9wZaEKpqd"
+	if err := h.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	for _, handler := range []http.Handler{h.HTTP(), h.HTTPS()} {
+		for _, method := range []string{"GET", "POST"} {
+			w := get(handler, method, from, "/docs/?a=1")
+			if w.Code != http.StatusPermanentRedirect {
+				t.Fatalf("%s: status = %d, want 308", method, w.Code)
+			}
+			if got, want := w.Header().Get("Location"), "https://"+testHost+"/docs/?a=1"; got != want {
+				t.Fatalf("Location = %q, want %q", got, want)
+			}
+		}
+	}
+	if w := get(h.HTTP(), "GET", from, challengePrefix+"token"); w.Code != 200 {
+		t.Fatalf("challenge on a redirect site: status = %d, want 200", w.Code)
+	}
+	if w := get(h.HTTP(), "GET", testHost, "/"); w.Code != 200 {
+		t.Fatalf("regular site: status = %d, want 200", w.Code)
+	}
+	if w := get(h.HTTP(), "GET", testHost, "/"+RedirectFile); w.Code != 404 {
+		t.Fatalf("redirect file on a regular site: status = %d, want 404", w.Code)
+	}
+}
+
+func TestRedirectWithPath(t *testing.T) {
+	const from = "old.example"
+	h, _ := newTestHandler(t, false)
+	writeFile(t, filepath.Join(h.cfg.WebDir, from, RedirectFile), "https://"+testHost+"/roughtime/\n")
+	if err := h.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	for path, want := range map[string]string{"/": "/roughtime/", "/x?a=1": "/roughtime/x?a=1"} {
+		w := get(h.HTTP(), "GET", from, path)
+		if got := w.Header().Get("Location"); w.Code != http.StatusPermanentRedirect || got != "https://"+testHost+want {
+			t.Errorf("%s: %d %q, want %q", path, w.Code, got, "https://"+testHost+want)
+		}
+	}
+}
+
+func TestRedirectValidation(t *testing.T) {
+	for _, target := range []string{"", "corvaglianetworks.com", "ftp://example.org", "https://", "https://example.org/a/../b", "https://example.org//x", "https://example.org/?a=1", "https://example.org/#x", "https://user@example.org", "https://old.example", "https://OLD.example:443"} {
+		dir := t.TempDir()
+		writeFile(t, filepath.Join(dir, "old.example", RedirectFile), target)
+		roots, err := LoadSites(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := LoadRedirects(roots); err == nil {
+			t.Errorf("LoadRedirects accepted %q", target)
+		}
+		CloseSites(roots)
+	}
+}
+
+func TestLoadCertsRejectsWrongName(t *testing.T) {
+	dir := t.TempDir()
+	writeTestCert(t, dir, testHost, []string{"other.example"}, time.Now().Add(time.Hour))
+	if _, err := LoadCerts(dir); err == nil {
+		t.Fatal("LoadCerts accepted a certificate that does not cover its directory name")
+	}
+}
+
+func TestLoadSitesRejectsBadNames(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "Bad_Name", "index.html"), "x")
+	if _, err := LoadSites(dir); err == nil {
+		t.Fatal("LoadSites accepted an invalid hostname directory")
+	}
+	dir = t.TempDir()
+	writeFile(t, filepath.Join(dir, "index.html"), "x")
+	if _, err := LoadSites(dir); err == nil {
+		t.Fatal("LoadSites accepted a file at the top level")
+	}
+}
+
+func TestMissingDirectoriesAreEmpty(t *testing.T) {
+	base := t.TempDir()
+	h, err := NewHandler(Config{WebDir: filepath.Join(base, "www"), TLSDir: filepath.Join(base, "tls")}, quiet())
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	if w := get(h.HTTP(), "GET", testHost, "/"); w.Code != 404 {
+		t.Fatalf("status = %d, want 404", w.Code)
+	}
+}
+
+func TestReloadKeepsPreviousOnError(t *testing.T) {
+	h, _ := newTestHandler(t, false)
+	writeFile(t, filepath.Join(h.cfg.WebDir, "Not Valid", "index.html"), "x")
+	if err := h.Reload(); err == nil {
+		t.Fatal("Reload accepted an invalid site directory")
+	}
+	if w := get(h.HTTP(), "GET", testHost, "/"); w.Code != 200 {
+		t.Fatalf("status after failed reload = %d, want 200", w.Code)
+	}
+	if err := os.RemoveAll(filepath.Join(h.cfg.WebDir, "Not Valid")); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, filepath.Join(h.cfg.WebDir, "new.example", "index.html"), "new")
+	if err := h.Reload(); err != nil {
+		t.Fatalf("Reload: %v", err)
+	}
+	if w := get(h.HTTP(), "GET", "new.example", "/"); w.Code != 200 || w.Body.String() != "new" {
+		t.Fatalf("new site: status %d body %q", w.Code, w.Body.String())
+	}
+}
+
+func TestTLSPolicy(t *testing.T) {
+	h, pool := newTestHandler(t, true)
+	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, quiet(), h, httpLn, httpsLn) }()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+
+	dial := func(cfg *tls.Config) (*tls.Conn, error) {
+		cfg.RootCAs = pool
+		cfg.ServerName = testHost
+		return tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", httpsLn.Addr().String(), cfg)
+	}
+
+	conn, err := dial(&tls.Config{CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}})
+	if err != nil {
+		t.Fatalf("handshake offering only X25519MLKEM768: %v", err)
+	}
+	if got := conn.ConnectionState().Version; got != tls.VersionTLS13 {
+		t.Errorf("negotiated version = %x, want TLS 1.3", got)
+	}
+	conn.Close()
+
+	if conn, err := dial(&tls.Config{MaxVersion: tls.VersionTLS12}); err == nil {
+		conn.Close()
+		t.Error("a TLS 1.2 client was accepted")
+	}
+
+	if got := get(h.HTTPS(), "GET", testHost, "/").Header().Get("Strict-Transport-Security"); got != strictTransport {
+		t.Errorf("Strict-Transport-Security over HTTPS = %q, want %q", got, strictTransport)
+	}
+	if got := get(h.HTTP(), "GET", testHost, "/").Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("Strict-Transport-Security over plain HTTP = %q, want none", got)
+	}
+	plainOnly, _ := newTestHandler(t, false)
+	if got := get(plainOnly.HTTPS(), "GET", testHost, "/").Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("Strict-Transport-Security without a certificate = %q, want none", got)
+	}
+}
+
+func TestServeOverTLS(t *testing.T) {
+	h, pool := newTestHandler(t, true)
+	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpsLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- Serve(ctx, quiet(), h, httpLn, httpsLn) }()
+
+	dial := func(addr string) func(context.Context, string, string) (net.Conn, error) {
+		return func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, addr)
+		}
+	}
+	secure := &http.Client{Transport: &http.Transport{
+		DialContext:       dial(httpsLn.Addr().String()),
+		TLSClientConfig:   &tls.Config{RootCAs: pool},
+		ForceAttemptHTTP2: true,
+	}}
+	resp, err := secure.Get("https://" + testHost + "/")
+	if err != nil {
+		t.Fatalf("https get: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(body) != "<h1>home</h1>" {
+		t.Fatalf("https: status %d body %q", resp.StatusCode, body)
+	}
+	if resp.ProtoMajor != 2 {
+		t.Fatalf("https protocol = %s, want HTTP/2", resp.Proto)
+	}
+
+	if _, err := secure.Get("https://unknown.example/"); err == nil {
+		t.Fatal("handshake for an unknown server name succeeded")
+	}
+
+	plain := &http.Client{
+		Transport:     &http.Transport{DialContext: dial(httpLn.Addr().String())},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err = plain.Get("http://" + testHost + "/")
+	if err != nil {
+		t.Fatalf("http get: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusPermanentRedirect {
+		t.Fatalf("http status = %d, want 308", resp.StatusCode)
+	}
+
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Serve returned %v", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Serve did not stop")
+	}
+}
+
