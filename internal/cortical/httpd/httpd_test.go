@@ -466,3 +466,196 @@ func TestServeOverTLS(t *testing.T) {
 	}
 }
 
+func TestRequestCounters(t *testing.T) {
+	h, _ := newTestHandler(t, false)
+	scrape := func() string {
+		var buf bytes.Buffer
+		metrics.Default().Write(&buf)
+		return buf.String()
+	}
+	count := func(text, series string) uint64 {
+		for _, line := range strings.Split(text, "\n") {
+			if rest, ok := strings.CutPrefix(line, series+" "); ok {
+				n, _ := strconv.ParseUint(rest, 10, 64)
+				return n
+			}
+		}
+		return 0
+	}
+	ok := `warpstack_http_requests_total{scheme="http",host="` + testHost + `",code="200"}`
+	missing := `warpstack_http_requests_total{scheme="http",host="` + testHost + `",code="404"}`
+	unknown := `warpstack_http_requests_total{scheme="https",host="unknown",code="404"}`
+	sent := `warpstack_http_response_bytes_total{scheme="http",host="` + testHost + `"}`
+	before := scrape()
+
+	page := get(h.HTTP(), http.MethodGet, testHost, "/")
+	if page.Code != http.StatusOK {
+		t.Fatalf("status = %d", page.Code)
+	}
+	get(h.HTTP(), http.MethodGet, testHost, "/nope")
+	get(h.HTTPS(), http.MethodGet, "attacker-chosen-"+strings.Repeat("x", 40)+".example", "/")
+
+	after := scrape()
+	if got := count(after, ok) - count(before, ok); got != 1 {
+		t.Errorf("200 count rose by %d, want 1", got)
+	}
+	if got := count(after, missing) - count(before, missing); got != 1 {
+		t.Errorf("404 count rose by %d, want 1", got)
+	}
+	if got := count(after, unknown) - count(before, unknown); got != 1 {
+		t.Errorf("unknown host count rose by %d, want 1", got)
+	}
+	if strings.Contains(after, "attacker-chosen") {
+		t.Error("a Host header the server does not serve became a label")
+	}
+	if got := count(after, sent) - count(before, sent); got < uint64(page.Body.Len()) {
+		t.Errorf("response bytes rose by %d, want at least %d", got, page.Body.Len())
+	}
+}
+
+func TestProxiedSite(t *testing.T) {
+	var seen *http.Request
+	backend := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Clone(context.Background())
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("X-Backend", "yes")
+		w.Header().Set("Server", "backend/1.2.3")
+		w.WriteHeader(http.StatusAccepted)
+		io.WriteString(w, r.Method+" "+r.URL.RequestURI()+" "+string(body))
+	}))
+	defer backend.Close()
+	_, port, _ := net.SplitHostPort(backend.Listener.Addr().String())
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, deadPort, _ := net.SplitHostPort(dead.Addr().String())
+	dead.Close()
+
+	web := filepath.Join(t.TempDir(), "www")
+	tlsDir := filepath.Join(t.TempDir(), "tls")
+	writeFile(t, filepath.Join(web, testHost, "index.html"), "static")
+	writeFile(t, filepath.Join(web, "app.example.org", ProxyFile), "app:"+port+"\n")
+	writeFile(t, filepath.Join(web, "down.example.org", ProxyFile), "app:"+deadPort)
+	writeFile(t, filepath.Join(web, "nowhere.example.org", ProxyFile), "ghost:80")
+	h, err := NewHandler(Config{WebDir: web, TLSDir: tlsDir, NodeName: "tst", Backends: map[string][]string{"app": {"127.0.0.1"}}}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	secure := func(method, host, target, body string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(method, target, strings.NewReader(body))
+		r.Host = host
+		r.TLS = &tls.ConnectionState{}
+		r.Header.Set("X-Forwarded-For", "203.0.113.9")
+		r.Header.Set("X-Forwarded-Proto", "gopher")
+		w := httptest.NewRecorder()
+		h.HTTPS().ServeHTTP(w, r)
+		return w
+	}
+
+	w := secure(http.MethodPost, "app.example.org", "/api/x?y=1", "payload")
+	if w.Code != http.StatusAccepted || w.Body.String() != "POST /api/x?y=1 payload" || w.Header().Get("X-Backend") != "yes" {
+		t.Fatalf("proxied response: %d %q", w.Code, w.Body.String())
+	}
+	if got := w.Header().Values("Server"); len(got) != 1 || got[0] != "warpstack" {
+		t.Errorf("Server headers = %q, the backend's must not leak through", got)
+	}
+	if seen.Host != "app.example.org" {
+		t.Errorf("backend saw Host %q, want the public name", seen.Host)
+	}
+	if got := seen.Header.Get("X-Forwarded-Proto"); got != "https" {
+		t.Errorf("X-Forwarded-Proto = %q", got)
+	}
+	if got := seen.Header.Get("X-Forwarded-For"); strings.Contains(got, "203.0.113.9") {
+		t.Errorf("a client-supplied X-Forwarded-For reached the backend: %q", got)
+	}
+
+	if w := get(h.HTTP(), http.MethodGet, "app.example.org", "/"); w.Code != http.StatusServiceUnavailable {
+		t.Errorf("a proxied site must not be served over plain HTTP, got %d", w.Code)
+	}
+	if w := get(h.HTTP(), http.MethodGet, "app.example.org", challengePrefix+"tok"); w.Code != http.StatusNotFound && w.Code != http.StatusServiceUnavailable {
+		t.Errorf("challenge without a thumbprint: %d", w.Code)
+	}
+	if w := secure(http.MethodGet, "down.example.org", "/", ""); w.Code != http.StatusBadGateway {
+		t.Errorf("unreachable backend: %d", w.Code)
+	}
+	if w := secure(http.MethodGet, "nowhere.example.org", "/", ""); w.Code != http.StatusBadGateway {
+		t.Errorf("job without a placement: %d", w.Code)
+	}
+	if w := secure(http.MethodGet, testHost, "/", ""); w.Code != http.StatusOK || w.Body.String() != "static" {
+		t.Errorf("static site next to proxied ones: %d %q", w.Code, w.Body.String())
+	}
+
+	for _, bad := range []string{"", "app", "app:0", "app:99999", "http://app:80", "App:80", "a.b:80", "app:80/x"} {
+		if _, err := parseProxy(bad); err == nil {
+			t.Errorf("parseProxy(%q) was accepted", bad)
+		}
+	}
+}
+
+func TestProxyFallsBackToNextNode(t *testing.T) {
+	backend := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, "second")
+	}))
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend.Listener.Close()
+	backend.Listener = ln
+	backend.Start()
+	defer backend.Close()
+	_, port, _ := net.SplitHostPort(ln.Addr().String())
+
+	web := filepath.Join(t.TempDir(), "www")
+	writeFile(t, filepath.Join(web, "app.example.org", ProxyFile), "app:"+port)
+	h, err := NewHandler(Config{WebDir: web, TLSDir: filepath.Join(t.TempDir(), "tls"), Backends: map[string][]string{"app": {"192.0.2.1", "127.0.0.1"}}}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Host = "app.example.org"
+	r.TLS = &tls.ConnectionState{}
+	w := httptest.NewRecorder()
+	h.HTTPS().ServeHTTP(w, r)
+	if w.Code != http.StatusOK || w.Body.String() != "second" {
+		t.Errorf("fallback: %d %q", w.Code, w.Body.String())
+	}
+}
+
+func TestWildcardCertificateCoversSubdomains(t *testing.T) {
+	web := filepath.Join(t.TempDir(), "www")
+	tlsDir := filepath.Join(t.TempDir(), "tls")
+	writeFile(t, filepath.Join(web, testHost, "index.html"), "home")
+	writeFile(t, filepath.Join(web, "app."+testHost, "index.html"), "app")
+	writeFile(t, filepath.Join(web, "other.example", "index.html"), "other")
+	writeTestCert(t, tlsDir, testHost, []string{testHost, "*." + testHost}, time.Now().Add(90*24*time.Hour))
+	h, err := NewHandler(Config{WebDir: web, TLSDir: tlsDir, NodeName: "tst"}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	get := h.TLSConfig().GetCertificate
+	for _, name := range []string{testHost, "app." + testHost, "APP." + testHost} {
+		if cert, err := get(&tls.ClientHelloInfo{ServerName: name}); err != nil || cert == nil {
+			t.Errorf("no certificate offered for %s: %v", name, err)
+		}
+	}
+	for _, name := range []string{"a.b." + testHost, "other.example", "example", ""} {
+		if cert, err := get(&tls.ClientHelloInfo{ServerName: name}); err == nil || cert != nil {
+			t.Errorf("a certificate was offered for %q", name)
+		}
+	}
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Host = "app." + testHost
+	w := httptest.NewRecorder()
+	h.HTTP().ServeHTTP(w, r)
+	if w.Code != http.StatusPermanentRedirect || w.Header().Get("Location") != "https://app."+testHost+"/" {
+		t.Errorf("plain HTTP on a subdomain covered by the wildcard: %d %q", w.Code, w.Header().Get("Location"))
+	}
+	r.Host = "other.example"
+	w = httptest.NewRecorder()
+	h.HTTP().ServeHTTP(w, r)
+	if w.Code != http.StatusOK {
+		t.Errorf("a site without any certificate is still served over HTTP: %d", w.Code)
+	}
+}
