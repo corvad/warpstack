@@ -515,9 +515,316 @@ func Units(ch Changes) error {
 		if err := run("systemctl", "enable", name); err != nil {
 			return err
 		}
-		if err := run("systemctl", "restart", name); err != nil {
+		active := exec.Command("systemctl", "is-active", "--quiet", name).Run() == nil
+		action := unitAction(name, ch, rewritten[name], active, running[name])
+		if action == "" {
+			continue
+		}
+		if err := run("systemctl", action, name); err != nil {
+			return err
+		}
+		if action == "restart" && slices.Contains(printedUnits, name) {
+			if err := recordPrint(name, ch.Prints[name]); err != nil {
+				return fmt.Errorf("record build of %s: %w", name, err)
+			}
+		}
+	}
+	if err := os.Remove(pendingPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("clear restart marker: %w", err)
+	}
+	return nil
+}
+
+func WireGuard() error {
+	if _, err := os.Stat("/usr/bin/wg"); err != nil {
+		if err := run("dnf", "-y", "install", "wireguard-tools"); err != nil {
+			if epelErr := run("dnf", "-y", "install", "epel-release"); epelErr != nil {
+				return err
+			}
+			if err := run("dnf", "-y", "install", "wireguard-tools"); err != nil {
+				return err
+			}
+		}
+	}
+	if err := run("modprobe", "wireguard"); err != nil {
+		release, unameErr := exec.Command("uname", "-r").Output()
+		if unameErr != nil {
+			return err
+		}
+		if extraErr := run("dnf", "-y", "install", "kernel-modules-extra-"+strings.TrimSpace(string(release))); extraErr != nil {
+			return fmt.Errorf("the wireguard kernel module is not available: %w", err)
+		}
+		return run("modprobe", "wireguard")
+	}
+	return nil
+}
+
+type commander func(args ...string) (string, error)
+
+func firewallCmd(args ...string) (string, error) {
+	out, err := exec.Command("firewall-cmd", args...).CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("firewall-cmd %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}
+
+func meshRule(port uint32) string {
+	return fmt.Sprintf(`rule family="ipv4" source ipset="%s" port port="%d" protocol="udp" accept`, meshIPSet, port)
+}
+
+func meshFirewall(fw commander, device string, port uint32, peers []netip.Addr, inside []uint32) error {
+	sets, err := fw("--permanent", "--get-ipsets")
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(sets), meshIPSet) {
+		if _, err := fw("--permanent", "--new-ipset="+meshIPSet, "--type=hash:ip"); err != nil {
+			return err
+		}
+	}
+	entries, err := fw("--permanent", "--ipset="+meshIPSet, "--get-entries")
+	if err != nil {
+		return err
+	}
+	have := strings.Fields(entries)
+	want := make([]string, 0, len(peers))
+	for _, p := range peers {
+		want = append(want, p.String())
+	}
+	for _, e := range want {
+		if !slices.Contains(have, e) {
+			if _, err := fw("--permanent", "--ipset="+meshIPSet, "--add-entry="+e); err != nil {
+				return err
+			}
+		}
+	}
+	for _, e := range have {
+		if !slices.Contains(want, e) {
+			if _, err := fw("--permanent", "--ipset="+meshIPSet, "--remove-entry="+e); err != nil {
+				return err
+			}
+		}
+	}
+
+	rules, err := fw("--permanent", "--list-rich-rules")
+	if err != nil {
+		return err
+	}
+	rule := meshRule(port)
+	present := false
+	for _, r := range strings.Split(rules, "\n") {
+		r = strings.TrimSpace(r)
+		switch {
+		case r == rule:
+			present = true
+		case strings.Contains(r, `ipset="`+meshIPSet+`"`):
+			if _, err := fw("--permanent", "--remove-rich-rule="+r); err != nil {
+				return err
+			}
+		}
+	}
+	if !present {
+		if _, err := fw("--permanent", "--add-rich-rule="+rule); err != nil {
+			return err
+		}
+	}
+
+	zones, err := fw("--permanent", "--get-zones")
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(zones), meshZone) {
+		if _, err := fw("--permanent", "--new-zone="+meshZone); err != nil {
+			return err
+		}
+	}
+	bound, err := fw("--permanent", "--zone="+meshZone, "--list-interfaces")
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(bound), device) {
+		if _, err := fw("--permanent", "--zone="+meshZone, "--add-interface="+device); err != nil {
+			return err
+		}
+	}
+
+	open, err := fw("--permanent", "--zone="+meshZone, "--list-ports")
+	if err != nil {
+		return err
+	}
+	havePorts := strings.Fields(open)
+	wantPorts := make([]string, 0, len(inside))
+	for _, p := range inside {
+		wantPorts = append(wantPorts, fmt.Sprintf("%d/tcp", p))
+	}
+	for _, p := range wantPorts {
+		if !slices.Contains(havePorts, p) {
+			if _, err := fw("--permanent", "--zone="+meshZone, "--add-port="+p); err != nil {
+				return err
+			}
+		}
+	}
+	for _, p := range havePorts {
+		if !slices.Contains(wantPorts, p) {
+			if _, err := fw("--permanent", "--zone="+meshZone, "--remove-port="+p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func MeshFirewall(device string, port uint32, peers []netip.Addr, inside []uint32) error {
+	if !FirewallActive() {
+		return nil
+	}
+	return meshFirewall(firewallCmd, device, port, peers, inside)
+}
+
+const (
+	jobsZone       = "warpstack-jobs"
+	jobsOutPolicy  = "ws-jobs-out"
+	jobsMeshPolicy = "ws-jobs-mesh"
+)
+
+func syncPorts(fw commander, scope string, want []uint32) error {
+	open, err := fw("--permanent", scope, "--list-ports")
+	if err != nil {
+		return err
+	}
+	have := strings.Fields(open)
+	wanted := make([]string, 0, len(want))
+	for _, p := range want {
+		wanted = append(wanted, fmt.Sprintf("%d/tcp", p))
+	}
+	for _, p := range wanted {
+		if !slices.Contains(have, p) {
+			if _, err := fw("--permanent", scope, "--add-port="+p); err != nil {
+				return err
+			}
+		}
+	}
+	for _, p := range have {
+		if !slices.Contains(wanted, p) {
+			if _, err := fw("--permanent", scope, "--remove-port="+p); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func ensurePolicy(fw commander, policies []string, name, ingress, egress, target string) error {
+	scope := "--policy=" + name
+	if !slices.Contains(policies, name) {
+		if _, err := fw("--permanent", "--new-policy="+name); err != nil {
+			return err
+		}
+	}
+	for _, side := range []struct{ kind, zone string }{{"ingress", ingress}, {"egress", egress}} {
+		listed, err := fw("--permanent", scope, "--list-"+side.kind+"-zones")
+		if err != nil {
+			return err
+		}
+		have := strings.Fields(listed)
+		if !slices.Contains(have, side.zone) {
+			if _, err := fw("--permanent", scope, "--add-"+side.kind+"-zone="+side.zone); err != nil {
+				return err
+			}
+		}
+		for _, z := range have {
+			if z != side.zone {
+				if _, err := fw("--permanent", scope, "--remove-"+side.kind+"-zone="+z); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	current, err := fw("--permanent", scope, "--get-target")
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(current) != target {
+		if _, err := fw("--permanent", scope, "--set-target="+target); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func jobsFirewall(fw commander, bridge string, local, overMesh []uint32) error {
+	uplink, err := fw("--get-default-zone")
+	if err != nil {
+		return err
+	}
+	uplink = strings.TrimSpace(uplink)
+	if uplink == "" || uplink == jobsZone || uplink == meshZone {
+		return fmt.Errorf("firewalld default zone %q cannot carry container traffic to the internet", uplink)
+	}
+	zones, err := fw("--permanent", "--get-zones")
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(zones), jobsZone) {
+		if _, err := fw("--permanent", "--new-zone="+jobsZone); err != nil {
+			return err
+		}
+	}
+	bound, err := fw("--permanent", "--zone="+jobsZone, "--list-interfaces")
+	if err != nil {
+		return err
+	}
+	if !slices.Contains(strings.Fields(bound), bridge) {
+		if _, err := fw("--permanent", "--zone="+jobsZone, "--add-interface="+bridge); err != nil {
+			return err
+		}
+	}
+	if err := syncPorts(fw, "--zone="+jobsZone, local); err != nil {
+		return err
+	}
+	listed, err := fw("--permanent", "--get-policies")
+	if err != nil {
+		return err
+	}
+	policies := strings.Fields(listed)
+	if err := ensurePolicy(fw, policies, jobsOutPolicy, jobsZone, uplink, "ACCEPT"); err != nil {
+		return err
+	}
+	if err := ensurePolicy(fw, policies, jobsMeshPolicy, jobsZone, meshZone, "CONTINUE"); err != nil {
+		return err
+	}
+	return syncPorts(fw, "--policy="+jobsMeshPolicy, overMesh)
+}
+
+func JobsFirewall(bridge string, local, overMesh []uint32) error {
+	if !FirewallActive() {
+		return nil
+	}
+	return jobsFirewall(firewallCmd, bridge, local, overMesh)
+}
+
+const (
+	journalDir  = "/var/log/journal"
+	journalConf = "/etc/systemd/journald.conf.d/warpstack.conf"
+	journalText = "[Journal]\nStorage=persistent\nSystemMaxUse=300M\n"
+)
+
+func Journal() error {
+	if have, err := os.ReadFile(journalConf); err == nil && string(have) == journalText {
+		return nil
+	}
+	if err := os.MkdirAll(journalDir, 0o755); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(journalConf), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(journalConf, []byte(journalText), 0o644); err != nil {
+		return err
+	}
+	if err := run("systemctl", "restart", "systemd-journald.service"); err != nil {
+		return err
+	}
+	return run("journalctl", "--flush")
 }
