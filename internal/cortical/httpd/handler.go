@@ -1,0 +1,330 @@
+package httpd
+
+import (
+	"context"
+	"crypto/tls"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/corvad/warpstack/internal/cortical/metrics"
+)
+
+const (
+	expiryWarning   = 21 * 24 * time.Hour
+	challengePrefix = "/.well-known/acme-challenge/"
+	maxTokenLength  = 128
+	strictTransport = "max-age=31536000"
+)
+
+type state struct {
+	sites     map[string]http.Handler
+	redirects map[string]string
+	proxies   map[string]http.Handler
+	certs     map[string]*tls.Certificate
+}
+
+func (s *state) cert(host string) *tls.Certificate {
+	if c := s.certs[host]; c != nil {
+		return c
+	}
+	if _, parent, ok := strings.Cut(host, "."); ok {
+		if c := s.certs[parent]; c != nil && c.Leaf.VerifyHostname(host) == nil {
+			return c
+		}
+	}
+	return nil
+}
+
+const (
+	proxyDial     = 3 * time.Second
+	proxyHeaders  = 2 * time.Minute
+	proxyRequest  = 2 * time.Minute
+	proxyResponse = 10 * time.Minute
+)
+
+func (h *Handler) proxy(host string, up Upstream) http.Handler {
+	port := strconv.Itoa(int(up.Port))
+	backends := h.cfg.Backends[up.Job]
+	dialer := &net.Dialer{Timeout: proxyDial}
+	transport := &http.Transport{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			err := fmt.Errorf("job %s is not placed on any node", up.Job)
+			for _, addr := range backends {
+				var conn net.Conn
+				if conn, err = dialer.DialContext(ctx, network, net.JoinHostPort(addr, port)); err == nil {
+					return conn, nil
+				}
+			}
+			return nil, err
+		},
+		MaxIdleConns:          32,
+		IdleConnTimeout:       90 * time.Second,
+		ResponseHeaderTimeout: proxyHeaders,
+	}
+	forward := &httputil.ReverseProxy{
+		Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.Out.URL.Scheme = "http"
+			pr.Out.URL.Host = up.Job
+			pr.Out.Host = pr.In.Host
+			pr.SetXForwarded()
+		},
+		Transport: transport,
+		ModifyResponse: func(resp *http.Response) error {
+			resp.Header.Del("Server")
+			return nil
+		},
+		ErrorLog: slog.NewLogLogger(h.logger.Handler(), slog.LevelDebug),
+		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+			h.logger.Warn("proxied site is not reachable", "host", host, "job", up.Job, "error", err)
+			http.Error(w, "the service behind this site is not reachable", http.StatusBadGateway)
+		},
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rc := http.NewResponseController(w)
+		rc.SetReadDeadline(time.Now().Add(proxyRequest))
+		rc.SetWriteDeadline(time.Now().Add(proxyResponse))
+		forward.ServeHTTP(w, r)
+	})
+}
+
+type Handler struct {
+	cfg      Config
+	logger   *slog.Logger
+	state    atomic.Pointer[state]
+	requests *metrics.CounterVec
+	sent     *metrics.CounterVec
+}
+
+type recorder struct {
+	http.ResponseWriter
+	code  int
+	bytes uint64
+}
+
+func (r *recorder) WriteHeader(code int) {
+	if r.code == 0 {
+		r.code = code
+	}
+	r.ResponseWriter.WriteHeader(code)
+}
+
+func (r *recorder) Write(p []byte) (int, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	n, err := r.ResponseWriter.Write(p)
+	r.bytes += uint64(n)
+	return n, err
+}
+
+func (r *recorder) ReadFrom(src io.Reader) (int64, error) {
+	if r.code == 0 {
+		r.code = http.StatusOK
+	}
+	n, err := io.Copy(r.ResponseWriter, src)
+	r.bytes += uint64(n)
+	return n, err
+}
+
+func (r *recorder) Flush() {
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (r *recorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
+func (h *Handler) counted(scheme string, plain bool) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rec := &recorder{ResponseWriter: w}
+		h.serve(rec, r, plain)
+		st := h.state.Load()
+		host := hostOf(r.Host)
+		if _, redirected := st.redirects[host]; st.sites[host] == nil && st.proxies[host] == nil && !redirected {
+			host = "unknown"
+		}
+		if rec.code == 0 {
+			rec.code = http.StatusOK
+		}
+		h.requests.With(scheme, host, strconv.Itoa(rec.code)).Inc()
+		h.sent.With(scheme, host).Add(rec.bytes)
+	})
+}
+
+func NewHandler(cfg Config, logger *slog.Logger) (*Handler, error) {
+	reg := metrics.Default()
+	h := &Handler{
+		cfg:      cfg,
+		logger:   logger,
+		requests: reg.Counter("warpstack_http_requests_total", "HTTP requests answered, by scheme, site and status code.", "scheme", "host", "code"),
+		sent:     reg.Counter("warpstack_http_response_bytes_total", "HTTP response body bytes written, by scheme and site.", "scheme", "host"),
+	}
+	if err := h.Reload(); err != nil {
+		return nil, err
+	}
+	return h, nil
+}
+
+func (h *Handler) Reload() error {
+	roots, err := LoadSites(h.cfg.WebDir)
+	if err != nil {
+		return err
+	}
+	redirects, err := LoadRedirects(roots)
+	if err != nil {
+		CloseSites(roots)
+		return err
+	}
+	upstreams, err := LoadProxies(roots)
+	if err != nil {
+		CloseSites(roots)
+		return err
+	}
+	stats, err := LoadStats(roots)
+	if err != nil {
+		CloseSites(roots)
+		return err
+	}
+	certs, err := LoadCerts(h.cfg.TLSDir)
+	if err != nil {
+		CloseSites(roots)
+		return err
+	}
+	sites := make(map[string]http.Handler, len(roots))
+	proxies := make(map[string]http.Handler, len(upstreams))
+	for host, root := range roots {
+		if _, ok := redirects[host]; ok {
+			root.Close()
+			continue
+		}
+		if up, ok := upstreams[host]; ok {
+			root.Close()
+			proxies[host] = h.proxy(host, up)
+			continue
+		}
+		sites[host] = http.FileServerFS(indexOnly{root.FS()})
+		if up, ok := stats[host]; ok {
+			src := h.statsSource(up)
+			sites[host] = withStats{site: sites[host], stats: src, detail: &detailCache{src: src}}
+		}
+	}
+	for host, cert := range certs {
+		if time.Until(cert.Leaf.NotAfter) < expiryWarning {
+			h.logger.Warn("certificate expires soon", "host", host, "not_after", cert.Leaf.NotAfter)
+		}
+	}
+	h.state.Store(&state{sites: sites, redirects: redirects, proxies: proxies, certs: certs})
+	h.logger.Info("sites loaded", "sites", len(sites), "redirects", len(redirects), "proxies", len(proxies), "certificates", len(certs))
+	return nil
+}
+
+func hostOf(hostport string) string {
+	host := hostport
+	if h, _, err := net.SplitHostPort(hostport); err == nil {
+		host = h
+	}
+	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+func hidden(urlPath string) bool {
+	for _, segment := range strings.Split(urlPath, "/") {
+		if strings.HasPrefix(segment, ".") && segment != ".well-known" {
+			return true
+		}
+	}
+	return false
+}
+
+func challengeToken(urlPath string) (string, bool) {
+	token, ok := strings.CutPrefix(urlPath, challengePrefix)
+	if !ok || len(token) == 0 || len(token) > maxTokenLength {
+		return "", false
+	}
+	for i := 0; i < len(token); i++ {
+		c := token[i]
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_') {
+			return "", false
+		}
+	}
+	return token, true
+}
+
+func (h *Handler) serve(w http.ResponseWriter, r *http.Request, plain bool) {
+	header := w.Header()
+	header.Set("Server", "warpstack")
+	header.Set("X-Served-By", h.cfg.NodeName)
+	st := h.state.Load()
+	host := hostOf(r.Host)
+	site := st.sites[host]
+	proxied := st.proxies[host]
+	target, redirected := st.redirects[host]
+	if site == nil && proxied == nil && !redirected {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	if !plain && st.cert(host) != nil {
+		header.Set("Strict-Transport-Security", strictTransport)
+	}
+	if token, ok := challengeToken(r.URL.Path); ok && h.cfg.ACMEThumbprint != "" && r.Method == http.MethodGet {
+		header.Set("Content-Type", "text/plain")
+		io.WriteString(w, token+"."+h.cfg.ACMEThumbprint)
+		return
+	}
+	if redirected {
+		http.Redirect(w, r, target+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		return
+	}
+	if plain && st.cert(host) != nil {
+		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		return
+	}
+	if proxied != nil {
+		if plain {
+			http.Error(w, "this site is only served over HTTPS and its certificate is not installed yet", http.StatusServiceUnavailable)
+			return
+		}
+		proxied.ServeHTTP(w, r)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		header.Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if hidden(r.URL.Path) {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	header.Set("X-Content-Type-Options", "nosniff")
+	site.ServeHTTP(w, r)
+}
+
+func (h *Handler) HTTP() http.Handler {
+	return h.counted("http", true)
+}
+
+func (h *Handler) HTTPS() http.Handler {
+	return h.counted("https", false)
+}
+
+func (h *Handler) TLSConfig() *tls.Config {
+	return &tls.Config{
+		MinVersion: tls.VersionTLS13,
+		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+			if cert := h.state.Load().cert(strings.ToLower(hello.ServerName)); cert != nil {
+				return cert, nil
+			}
+			return nil, fmt.Errorf("no certificate for %q", hello.ServerName)
+		},
+	}
+}
