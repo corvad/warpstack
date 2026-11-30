@@ -897,3 +897,241 @@ const (
 	valueB = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_"
 )
 
+func TestChallengeZone(t *testing.T) {
+	s := challengeStore(t)
+	expires := time.Now().Add(30 * time.Minute).Unix()
+	path := filepath.Join(s.ZoneDir, "_acme-challenge.example.org.zone")
+
+	changed, err := s.PublishChallenge(release.Challenge{Domain: "example.org", Values: []string{valueA, valueB}, Expires: expires})
+	if err != nil || !changed {
+		t.Fatalf("publish: %v, %v", changed, err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{
+		"$TTL 30\n",
+		"@ IN SOA ns1.example.net. hostmaster.example.org. ",
+		"@ IN NS ns1.example.net.\n",
+		"@ IN NS ns2.example.org.\n",
+		`@ IN TXT "` + valueA + `"` + "\n",
+		`@ IN TXT "` + valueB + `"` + "\n",
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("zone lacks %q:\n%s", want, text)
+		}
+	}
+	if strings.Contains(text, "elsewhere") {
+		t.Errorf("a delegation below the top of the zone was copied:\n%s", text)
+	}
+
+	bad := []release.Challenge{
+		{Domain: "other.net", Values: []string{valueA}, Expires: expires},
+		{Domain: "example.org", Values: []string{"short"}, Expires: expires},
+		{Domain: "example.org", Values: []string{valueA[:42] + `"`}, Expires: expires},
+		{Domain: "example.org", Values: []string{valueA, valueA, valueA, valueA, valueA}, Expires: expires},
+		{Domain: "example.org", Values: []string{valueA}, Expires: time.Now().Add(-time.Minute).Unix()},
+		{Domain: "example.org", Values: []string{valueA}, Expires: time.Now().Add(3 * time.Hour).Unix()},
+		{Domain: "../zones/example.org", Values: []string{valueA}, Expires: expires},
+	}
+	for _, c := range bad {
+		if _, err := s.PublishChallenge(c); err == nil {
+			t.Errorf("publish accepted %+v", c)
+		}
+		if err := s.StageChallenge(c); err == nil {
+			t.Errorf("stage accepted %+v", c)
+		}
+	}
+
+	if changed, err := s.PublishChallenge(release.Challenge{Domain: "example.org"}); err != nil || !changed {
+		t.Errorf("withdraw: %v, %v", changed, err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("the challenge zone is still there after it was withdrawn")
+	}
+	if changed, err := s.PublishChallenge(release.Challenge{Domain: "example.org"}); err != nil || changed {
+		t.Errorf("withdrawing twice: %v, %v", changed, err)
+	}
+
+	os.Remove(filepath.Join(s.ZoneDir, "example.org.zone"))
+	if _, err := s.PublishChallenge(release.Challenge{Domain: "example.org", Values: []string{valueA}, Expires: expires}); err == nil {
+		t.Error("a challenge was published for a domain whose zone is not served here")
+	}
+}
+
+func TestChallengeArrivesOverGossipAndExpires(t *testing.T) {
+	s := challengeStore(t)
+	g := &release.Gossip{Logger: quiet(), Certs: s}
+	srv := httptest.NewServer(g.Handler("node"))
+	defer srv.Close()
+	addr := netip.MustParseAddrPort(strings.TrimPrefix(srv.URL, "http://"))
+	ctx := context.Background()
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+
+	c := release.Challenge{Domain: "example.org", Values: []string{valueA}, Expires: now.Add(20 * time.Minute).Unix()}
+	if err := release.PostChallenge(ctx, srv.Client(), addr.Addr(), addr.Port(), c); err != nil {
+		t.Fatalf("post: %v", err)
+	}
+	if _, err := os.Stat(ReadyPath(s.Inbox)); err != nil {
+		t.Error("the apply unit was not signalled")
+	}
+	path := filepath.Join(s.ZoneDir, "_acme-challenge.example.org.zone")
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("the sandboxed gossip daemon must not write zones itself")
+	}
+	if changed, err := s.ApplyChallenges(); err != nil || !changed {
+		t.Fatalf("apply: %v, %v", changed, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !strings.Contains(string(data), valueA) {
+		t.Fatalf("zone after apply: %q, %v", data, err)
+	}
+	if changed, err := s.ApplyChallenges(); err != nil || changed {
+		t.Errorf("a second apply changed something: %v, %v", changed, err)
+	}
+
+	foreign := release.Challenge{Domain: "other.net", Values: []string{valueA}, Expires: c.Expires}
+	if err := release.PostChallenge(ctx, srv.Client(), addr.Addr(), addr.Port(), foreign); err == nil {
+		t.Error("a challenge for a domain outside the cluster was accepted")
+	}
+
+	now = now.Add(21 * time.Minute)
+	if changed, err := s.ApplyChallenges(); err != nil || !changed {
+		t.Errorf("expiry sweep: %v, %v", changed, err)
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Error("an expired challenge zone was left in place")
+	}
+}
+
+type recordingPublisher struct {
+	calls [][]string
+	fail  error
+}
+
+func (p *recordingPublisher) Publish(_ context.Context, _ string, values []string) error {
+	p.calls = append(p.calls, values)
+	if len(values) > 0 {
+		return p.fail
+	}
+	return nil
+}
+
+func TestIssueWildcard(t *testing.T) {
+	ca := newAuthority(t)
+	fake := newFakeACME(t, ca)
+	key := accountKey(t)
+	thumbprint, err := Thumbprint(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := func(token string) string {
+		sum := sha256.Sum256([]byte(token + "." + thumbprint))
+		return base64.RawURLEncoding.EncodeToString(sum[:])
+	}
+	dns := &recordingPublisher{}
+	fake.wildcard = true
+	fake.validated = map[string]bool{}
+	fake.expected = map[string]string{"a": digest("tok-a"), "w": digest("tok-w")}
+	fake.published = func() []string {
+		if len(dns.calls) == 0 {
+			return nil
+		}
+		return dns.calls[len(dns.calls)-1]
+	}
+	issuer := NewIssuer(key, fake.server.URL+"/directory", quiet())
+	chain, certKey, err := issuer.IssueWildcard(context.Background(), "example.org", dns)
+	if err != nil {
+		t.Fatalf("IssueWildcard: %v", err)
+	}
+	c, err := Verify("example.org", chain, certKey, ca.pool, time.Now())
+	if err != nil || !c.Wildcard {
+		t.Fatalf("issued certificate: %+v, %v", c, err)
+	}
+	if len(dns.calls) != 2 || len(dns.calls[0]) != 2 || len(dns.calls[1]) != 0 {
+		t.Fatalf("publisher calls = %q, want both values published once and then withdrawn", dns.calls)
+	}
+	for _, v := range dns.calls[0] {
+		if !validValue(v) {
+			t.Errorf("challenge value %q would be refused by the nodes", v)
+		}
+	}
+
+	failing := &recordingPublisher{fail: errors.New("dfw does not serve it")}
+	fake.mu.Lock()
+	fake.validated, fake.issued = map[string]bool{}, nil
+	fake.published = func() []string { return nil }
+	fake.mu.Unlock()
+	if _, _, err := issuer.IssueWildcard(context.Background(), "example.org", failing); err == nil || !strings.Contains(err.Error(), "dfw does not serve it") {
+		t.Errorf("a failed publish must stop the order: %v", err)
+	}
+	if len(failing.calls) != 2 || len(failing.calls[1]) != 0 {
+		t.Errorf("the record must be withdrawn after a failure: %q", failing.calls)
+	}
+}
+
+func TestDNSPublisherWaitsForEveryNode(t *testing.T) {
+	s := challengeStore(t)
+	now := time.Now()
+	s.Now = func() time.Time { return now }
+	notFound := &net.DNSError{Err: "no such host", IsNotFound: true}
+	behaviour := map[string]func() ([]string, error){}
+	reloads := 0
+	p := &DNSPublisher{
+		Store:   s,
+		Reload:  func(context.Context) error { reloads++; return nil },
+		Client:  http.DefaultClient,
+		Servers: map[string]string{"ewr": "192.0.2.1", "dfw": "192.0.2.2", "bom": "192.0.2.3"},
+		Lookup: func(_ context.Context, server, name string) ([]string, error) {
+			if name != "_acme-challenge.example.org." {
+				t.Errorf("looked up %q", name)
+			}
+			now = now.Add(2 * time.Second)
+			return behaviour[server]()
+		},
+		Wait:   time.Minute,
+		Poll:   time.Millisecond,
+		Logger: quiet(),
+	}
+	ready := func() ([]string, error) { return []string{"unrelated", valueA}, nil }
+	late := 0
+	behaviour["192.0.2.1"] = ready
+	behaviour["192.0.2.2"] = func() ([]string, error) {
+		if late++; late < 3 {
+			return nil, notFound
+		}
+		return []string{valueA}, nil
+	}
+	behaviour["192.0.2.3"] = ready
+	if err := p.Publish(context.Background(), "example.org", []string{valueA}); err != nil {
+		t.Fatalf("publish: %v", err)
+	}
+	if late != 3 || reloads != 1 {
+		t.Errorf("polled the slow node %d times, reloaded %d times", late, reloads)
+	}
+
+	behaviour["192.0.2.2"] = func() ([]string, error) { return []string{"stale"}, nil }
+	if err := p.Publish(context.Background(), "example.org", []string{valueA}); err == nil || !strings.Contains(err.Error(), "dfw") {
+		t.Errorf("a node that answers without the record must fail the publish: %v", err)
+	}
+
+	behaviour["192.0.2.2"] = func() ([]string, error) { return nil, errors.New("i/o timeout") }
+	if err := p.Publish(context.Background(), "example.org", []string{valueA}); err != nil {
+		t.Errorf("a node that is down must not block renewal for ever: %v", err)
+	}
+	for server := range behaviour {
+		behaviour[server] = func() ([]string, error) { return nil, errors.New("i/o timeout") }
+	}
+	if err := p.Publish(context.Background(), "example.org", []string{valueA}); err == nil {
+		t.Error("with no node answering DNS the publish must fail")
+	}
+
+	if err := p.Publish(context.Background(), "example.org", nil); err != nil {
+		t.Errorf("withdraw: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.ZoneDir, "_acme-challenge.example.org.zone")); err == nil {
+		t.Error("the zone is still present after the withdraw")
+	}
+}
