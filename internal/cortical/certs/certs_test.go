@@ -454,3 +454,446 @@ func TestIssue(t *testing.T) {
 	}
 }
 
+func TestRenewer(t *testing.T) {
+	ca := newAuthority(t)
+	dir := t.TempDir()
+	web, tlsDir := filepath.Join(dir, "www"), filepath.Join(dir, "tls")
+	now := time.Now()
+	for _, host := range []string{"fresh.example", "aging.example", "new.example", "broken.example"} {
+		if err := os.MkdirAll(filepath.Join(web, host), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := now.Add(-3 * time.Hour)
+	os.Chtimes(filepath.Join(web, "new.example"), old, old)
+	os.Chtimes(filepath.Join(web, "broken.example"), old, old)
+	chain, key := ca.issue(t, "fresh.example", now.Add(-10*24*time.Hour), now.Add(80*24*time.Hour))
+	if err := Install(tlsDir, "fresh.example", chain, key); err != nil {
+		t.Fatal(err)
+	}
+	chain, key = ca.issue(t, "aging.example", now.Add(-70*24*time.Hour), now.Add(20*24*time.Hour))
+	if err := Install(tlsDir, "aging.example", chain, key); err != nil {
+		t.Fatal(err)
+	}
+
+	var ordered []string
+	r := &Renewer{TLSDir: tlsDir, WebDir: web, Roots: ca.pool, Now: time.Now, Logger: quiet()}
+	r.Issue = func(_ context.Context, host string, _ bool) ([]byte, []byte, error) {
+		ordered = append(ordered, host)
+		if host == "broken.example" {
+			return nil, nil, errors.New("validation failed")
+		}
+		c, k := ca.issue(t, host, now.Add(-time.Minute), now.Add(90*24*time.Hour))
+		return c, k, nil
+	}
+
+	plans, err := r.Plan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	due := map[string]bool{}
+	for _, p := range plans {
+		due[p.Host] = p.Due
+	}
+	if due["fresh.example"] || !due["aging.example"] || !due["new.example"] || !due["broken.example"] {
+		t.Errorf("rank 0 plan = %v", due)
+	}
+
+	r.Rank = 5
+	plans, _ = r.Plan()
+	for _, p := range plans {
+		due[p.Host] = p.Due
+	}
+	if due["fresh.example"] || !due["aging.example"] || due["new.example"] {
+		t.Errorf("rank 5 plan = %v (a missing certificate should wait five hours, an aging one twenty)", due)
+	}
+
+	r.Rank = 0
+	renewed, err := r.Run(context.Background(), "")
+	if err == nil || !strings.Contains(err.Error(), "validation failed") {
+		t.Errorf("Run err = %v, want the failure of broken.example", err)
+	}
+	if strings.Join(renewed, " ") != "aging.example new.example" {
+		t.Errorf("renewed = %v", renewed)
+	}
+	if strings.Join(ordered, " ") != "aging.example broken.example new.example" {
+		t.Errorf("ordered = %v", ordered)
+	}
+	for _, host := range renewed {
+		c, err := Load(tlsDir, host)
+		if err != nil || c == nil || c.NotAfter.Before(now.Add(89*24*time.Hour)) {
+			t.Errorf("%s after renewal: %+v, %v", host, c, err)
+		}
+	}
+
+	ordered = nil
+	renewed, err = r.Run(context.Background(), "fresh.example")
+	if strings.Join(ordered, " ") != "broken.example fresh.example" || strings.Join(renewed, " ") != "fresh.example" {
+		t.Errorf("forced run: ordered %v, renewed %v, err %v", ordered, renewed, err)
+	}
+
+	r.Issue = func(_ context.Context, host string, _ bool) ([]byte, []byte, error) {
+		c, k := ca.issue(t, host, now.Add(-time.Minute), now.Add(24*time.Hour))
+		return c, k, nil
+	}
+	renewed, err = r.Run(context.Background(), "fresh.example")
+	if slices.Contains(renewed, "fresh.example") {
+		t.Errorf("a certificate that expires sooner than the stored one was installed: %v, %v", renewed, err)
+	}
+}
+
+type gossipNode struct {
+	store  *Store
+	gossip *release.Gossip
+	port   uint16
+}
+
+func startGossipNodes(t *testing.T, ca *authority, names ...string) []*gossipNode {
+	t.Helper()
+	_, publicText, err := release.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	public, _ := release.ParsePublicKey(publicText)
+	nodes := make([]*gossipNode, len(names))
+	listeners := make([]net.Listener, len(names))
+	for i := range names {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		listeners[i] = ln
+		dir := t.TempDir()
+		store := &Store{TLSDir: filepath.Join(dir, "tls"), WebDir: filepath.Join(dir, "www"), Inbox: filepath.Join(dir, "release", "inbox"), Roots: ca.pool, Now: time.Now}
+		if err := os.MkdirAll(store.Inbox, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		nodes[i] = &gossipNode{store: store, port: uint16(ln.Addr().(*net.TCPAddr).Port)}
+		nodes[i].gossip = &release.Gossip{Dir: release.Dir(filepath.Join(dir, "release")), Fanout: len(names), Logger: quiet(), Client: release.NewClient(), Certs: store}
+	}
+	loopback := netip.MustParseAddr("127.0.0.1")
+	for i, n := range nodes {
+		var peers []release.Peer
+		for j, other := range nodes {
+			if i != j {
+				peers = append(peers, release.Peer{Name: names[j], Addr: loopback, Port: other.port})
+			}
+		}
+		cluster := release.Cluster{Name: names[i], Listen: netip.AddrPortFrom(loopback, n.port), Peers: peers, PublicKey: public}
+		n.gossip.Cluster = func() (release.Cluster, error) { return cluster, nil }
+		srv := &http.Server{Handler: n.gossip.Handler(names[i])}
+		go srv.Serve(listeners[i])
+		t.Cleanup(func() { srv.Close() })
+	}
+	return nodes
+}
+
+func (n *gossipNode) serve(t *testing.T, hosts ...string) {
+	t.Helper()
+	for _, h := range hosts {
+		if err := os.MkdirAll(filepath.Join(n.store.WebDir, h), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestCertificatesSpreadByGossip(t *testing.T) {
+	ca := newAuthority(t)
+	nodes := startGossipNodes(t, ca, "bom", "ewr", "fra")
+	bom, ewr, fra := nodes[0], nodes[1], nodes[2]
+	now := time.Now()
+	ctx := context.Background()
+	for _, n := range nodes {
+		n.serve(t, "example.org")
+	}
+	bom.serve(t, "only-bom.example")
+
+	oldChain, oldKey := ca.issue(t, "example.org", now.Add(-70*24*time.Hour), now.Add(20*24*time.Hour))
+	for _, n := range nodes {
+		if err := Install(n.store.TLSDir, "example.org", oldChain, oldKey); err != nil {
+			t.Fatal(err)
+		}
+	}
+	newChain, newKey := ca.issue(t, "example.org", now.Add(-time.Minute), now.Add(90*24*time.Hour))
+	if err := Install(bom.store.TLSDir, "example.org", newChain, newKey); err != nil {
+		t.Fatal(err)
+	}
+	extraChain, extraKey := ca.issue(t, "only-bom.example", now.Add(-time.Minute), now.Add(90*24*time.Hour))
+	if err := Install(bom.store.TLSDir, "only-bom.example", extraChain, extraKey); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ewr.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ReadyPath(ewr.store.Inbox)); err != nil {
+		t.Fatalf("no ready marker after a peer offered a newer certificate: %v", err)
+	}
+	if got, _ := Load(ewr.store.TLSDir, "example.org"); got == nil || got.NotAfter.After(now.Add(30*24*time.Hour)) {
+		t.Fatal("the gossip daemon installed the certificate itself instead of staging it")
+	}
+	installed, err := ewr.store.ApplyStaged()
+	if err != nil || strings.Join(installed, " ") != "example.org" {
+		t.Fatalf("ApplyStaged = %v, %v", installed, err)
+	}
+	chain, key, _ := Read(ewr.store.TLSDir, "example.org")
+	if string(chain) != string(newChain) || string(key) != string(newKey) {
+		t.Error("installed certificate differs from the one the peer holds")
+	}
+	if _, err := os.Stat(ReadyPath(ewr.store.Inbox)); err == nil {
+		t.Error("ready marker was left behind")
+	}
+	if _, err := os.Stat(filepath.Join(ewr.store.TLSDir, "only-bom.example")); err == nil {
+		t.Error("a certificate for a host this node does not serve was installed")
+	}
+	if entries, _ := os.ReadDir(filepath.Join(ewr.store.Inbox, "certs")); len(entries) != 0 {
+		t.Errorf("staged files left behind: %v", entries)
+	}
+
+	os.RemoveAll(bom.store.TLSDir)
+	if err := fra.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if installed, _ := fra.store.ApplyStaged(); strings.Join(installed, " ") != "example.org" {
+		t.Errorf("certificate did not spread through a second node: %v", installed)
+	}
+
+	if err := ewr.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ReadyPath(ewr.store.Inbox)); err == nil {
+		t.Error("a node staged a certificate it already has")
+	}
+
+	rogue := newAuthority(t)
+	forged, forgedKey := rogue.issue(t, "example.org", now.Add(-time.Minute), now.Add(365*24*time.Hour))
+	if err := Install(bom.store.TLSDir, "example.org", forged, forgedKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := ewr.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(ReadyPath(ewr.store.Inbox)); err == nil {
+		t.Error("a certificate from an untrusted issuer was staged")
+	}
+
+	resp, err := http.Get("http://" + netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), bom.port).String() + "/v1/certs/..%2f..%2fetc/passwd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("path outside the served hosts answered %s", resp.Status)
+	}
+
+	if err := os.MkdirAll(filepath.Join(ewr.store.Inbox, "certs", "example.org"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(ewr.store.Inbox, "certs", "example.org", ChainFile), forged, 0o600)
+	os.WriteFile(filepath.Join(ewr.store.Inbox, "certs", "example.org", KeyFile), forgedKey, 0o600)
+	if installed, err := ewr.store.ApplyStaged(); err == nil || len(installed) != 0 {
+		t.Errorf("the apply step trusted a staged certificate without verifying it: %v, %v", installed, err)
+	}
+	if chain, _, _ := Read(ewr.store.TLSDir, "example.org"); string(chain) != string(newChain) {
+		t.Error("stored certificate changed after a refused apply")
+	}
+}
+
+func (f *fakeACME) handleWildcard(w http.ResponseWriter, r *http.Request, reply func(int, any)) bool {
+	u := f.server.URL
+	order := func() map[string]any {
+		o := map[string]any{
+			"status":         "pending",
+			"identifiers":    []map[string]string{{"type": "dns", "value": "example.org"}, {"type": "dns", "value": "*.example.org"}},
+			"authorizations": []string{u + "/authz/a", u + "/authz/w"},
+			"finalize":       u + "/finalize/w",
+		}
+		if f.issued != nil {
+			o["status"], o["certificate"] = "valid", u+"/cert/1"
+		} else if f.validated["a"] && f.validated["w"] {
+			o["status"] = "ready"
+		}
+		return o
+	}
+	path := r.URL.Path
+	switch {
+	case path == "/order":
+		f.orders++
+		w.Header().Set("Location", u+"/order/w")
+		reply(201, order())
+	case path == "/order/w":
+		reply(200, order())
+	case strings.HasPrefix(path, "/authz/"):
+		id := strings.TrimPrefix(path, "/authz/")
+		status := "pending"
+		if f.validated[id] {
+			status = "valid"
+		}
+		reply(200, map[string]any{
+			"status":     status,
+			"wildcard":   id == "w",
+			"identifier": map[string]string{"type": "dns", "value": "example.org"},
+			"challenges": []map[string]string{{"type": "dns-01", "url": u + "/chal/" + id, "token": "tok-" + id, "status": status}},
+		})
+	case strings.HasPrefix(path, "/chal/"):
+		id := strings.TrimPrefix(path, "/chal/")
+		if !slices.Contains(f.published(), f.expected[id]) {
+			f.t.Errorf("challenge %s was accepted before its TXT value was published", id)
+			reply(400, map[string]any{"type": "urn:ietf:params:acme:error:unauthorized", "detail": "no TXT record"})
+			return true
+		}
+		f.validated[id] = true
+		reply(200, map[string]string{"type": "dns-01", "url": u + "/chal/" + id, "token": "tok-" + id, "status": "valid"})
+	case path == "/finalize/w":
+		var body struct {
+			CSR string `json:"csr"`
+		}
+		json.Unmarshal(f.payload(r), &body)
+		der, _ := base64.RawURLEncoding.DecodeString(body.CSR)
+		csr, err := x509.ParseCertificateRequest(der)
+		if err != nil || csr.CheckSignature() != nil || !slices.Equal(csr.DNSNames, []string{"example.org", "*.example.org"}) {
+			f.t.Errorf("bad wildcard CSR: %v", err)
+			reply(400, nil)
+			return true
+		}
+		now := time.Now()
+		f.issued = f.ca.signNames(csr.PublicKey, csr.DNSNames, now.Add(-time.Minute), now.Add(f.lifetime))
+		w.Header().Set("Location", u+"/order/w")
+		reply(200, order())
+	default:
+		return false
+	}
+	return true
+}
+
+func TestNamesAndBetter(t *testing.T) {
+	web := filepath.Join(t.TempDir(), "www")
+	for _, host := range []string{"example.org", "grafana.example.org", "a.b.example.org", "other.net", "sub.other.net"} {
+		if err := os.MkdirAll(filepath.Join(web, host), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	names, err := Names(web, []string{"example.org"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"a.b.example.org", "example.org", "other.net", "sub.other.net"}) {
+		t.Errorf("names = %v", names)
+	}
+	if plain, _ := Names(web, nil); len(plain) != 5 {
+		t.Errorf("without wildcards every site keeps its own certificate: %v", plain)
+	}
+
+	ca := newAuthority(t)
+	now := time.Now()
+	chain, key := ca.issue(t, "example.org", now.Add(-time.Hour), now.Add(80*24*time.Hour))
+	single, err := Verify("example.org", chain, key, ca.pool, now)
+	if err != nil || single.Wildcard {
+		t.Fatalf("single-name certificate: %+v, %v", single, err)
+	}
+	chain, key = ca.issueWildcard(t, "example.org", now.Add(-time.Hour), now.Add(30*24*time.Hour))
+	wild, err := Verify("example.org", chain, key, ca.pool, now)
+	if err != nil || !wild.Wildcard {
+		t.Fatalf("wildcard certificate: %+v, %v", wild, err)
+	}
+	if !Better(wild, &single, true) {
+		t.Error("a wildcard must replace a single-name certificate even when it expires sooner")
+	}
+	if Better(single, &wild, true) || Better(single, nil, true) {
+		t.Error("a single-name certificate must never be installed for a wildcard domain")
+	}
+	if Better(wild, &single, false) || !Better(single, &wild, false) {
+		t.Error("without a wildcard requirement the later expiry wins")
+	}
+
+	dir := t.TempDir()
+	if ok, err := Offer(dir, "example.org", chain, key, ca.pool, now, true); err != nil || !ok {
+		t.Fatalf("offer wildcard: %v %v", ok, err)
+	}
+	if c, err := Load(dir, "example.org"); err != nil || c == nil || !c.Wildcard {
+		t.Errorf("loaded certificate: %+v, %v", c, err)
+	}
+}
+
+func TestPlanForWildcardDomain(t *testing.T) {
+	ca := newAuthority(t)
+	dir := t.TempDir()
+	web, tlsDir := filepath.Join(dir, "www"), filepath.Join(dir, "tls")
+	now := time.Now()
+	for _, host := range []string{"example.org", "grafana.example.org"} {
+		if err := os.MkdirAll(filepath.Join(web, host), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	long := now.Add(-30 * 24 * time.Hour)
+	recent := now.Add(-90 * time.Minute)
+	os.Chtimes(filepath.Join(web, "example.org"), long, long)
+	os.Chtimes(filepath.Join(web, "grafana.example.org"), recent, recent)
+	chain, key := ca.issue(t, "example.org", now.Add(-time.Hour), now.Add(89*24*time.Hour))
+	if err := Install(tlsDir, "example.org", chain, key); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(rank int) Plan {
+		r := &Renewer{TLSDir: tlsDir, WebDir: web, Wildcards: []string{"example.org"}, Rank: rank, Now: func() time.Time { return now }, Logger: quiet()}
+		plans, err := r.Plan()
+		if err != nil || len(plans) != 1 || plans[0].Host != "example.org" || !plans[0].Wildcard {
+			t.Fatalf("plans = %+v, %v", plans, err)
+		}
+		return plans[0]
+	}
+	if p := plan(0); !p.Due {
+		t.Errorf("the first node must order the wildcard although a single-name certificate is fresh: %+v", p)
+	}
+	if p := plan(1); !p.Due {
+		t.Errorf("the second node takes over an hour after the newest site appeared: %+v", p)
+	}
+	if p := plan(5); p.Due {
+		t.Errorf("later nodes must wait their turn: %+v", p)
+	}
+
+	var ordered []bool
+	r := &Renewer{TLSDir: tlsDir, WebDir: web, Wildcards: []string{"example.org"}, Roots: ca.pool, Now: func() time.Time { return now }, Logger: quiet()}
+	r.Issue = func(_ context.Context, name string, wildcard bool) ([]byte, []byte, error) {
+		ordered = append(ordered, wildcard)
+		c, k := ca.issueWildcard(t, name, now.Add(-time.Minute), now.Add(60*24*time.Hour))
+		return c, k, nil
+	}
+	renewed, err := r.Run(context.Background(), "")
+	if err != nil || !slices.Equal(renewed, []string{"example.org"}) || !slices.Equal(ordered, []bool{true}) {
+		t.Fatalf("renewed %v, ordered %v, err %v", renewed, ordered, err)
+	}
+	if p := plan(0); p.Due || p.Current == nil || !p.Current.Wildcard {
+		t.Errorf("after the wildcard is installed nothing is due: %+v", p)
+	}
+}
+
+func challengeStore(t *testing.T) *Store {
+	t.Helper()
+	dir := t.TempDir()
+	s := &Store{
+		TLSDir:    filepath.Join(dir, "tls"),
+		WebDir:    filepath.Join(dir, "www"),
+		ZoneDir:   filepath.Join(dir, "zones"),
+		Inbox:     filepath.Join(dir, "inbox"),
+		Now:       time.Now,
+		Wildcards: func() []string { return []string{"example.org"} },
+	}
+	for _, d := range []string{s.ZoneDir, s.Inbox} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	zone := "$TTL 300\n@    IN SOA  ns1.example.net. hostmaster.example.net. 2026113001 3600 600 1209600 300\n" +
+		"@    IN NS   ns1.example.net. ; first\n@ 300 IN NS ns2\nwww  IN NS   elsewhere.example.\n@    IN A    192.0.2.1\n"
+	if err := os.WriteFile(filepath.Join(s.ZoneDir, "example.org.zone"), []byte(zone), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+const (
+	valueA = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA-"
+	valueB = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB_"
+)
+
