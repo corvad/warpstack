@@ -485,3 +485,55 @@ func TestMJD(t *testing.T) {
 	}
 }
 
+func TestMessageEncoding(t *testing.T) {
+	m := message{0x01020304: {0x80, 0x80, 0x80, 0x80}, 0x020305: {0, 0, 0, 0}}
+	want := []byte{2, 0, 0, 0, 4, 0, 0, 0, 5, 3, 2, 0, 4, 3, 2, 1, 0, 0, 0, 0, 0x80, 0x80, 0x80, 0x80}
+	if got := m.encode(); !bytes.Equal(got, want) {
+		t.Errorf("encode %x", got)
+	}
+	back, err := parseMessage(want)
+	if err != nil || len(back) != 2 || !bytes.Equal(back[0x01020304], m[0x01020304]) {
+		t.Errorf("parse %v %v", back, err)
+	}
+	if got := (message{}).encode(); !bytes.Equal(got, []byte{0, 0, 0, 0}) {
+		t.Errorf("empty %x", got)
+	}
+	swapped := append([]byte{}, want...)
+	copy(swapped[8:16], []byte{4, 3, 2, 1, 5, 3, 2, 0})
+	if _, err := parseMessage(swapped); err == nil {
+		t.Error("unsorted tags accepted")
+	}
+	if binary.LittleEndian.Uint32([]byte("NONC")) != tagNONC || binary.LittleEndian.Uint32([]byte("VER\x00")) != tagVER || binary.LittleEndian.Uint32([]byte("ZZZZ")) != tagZZZZ {
+		t.Error("tag constants")
+	}
+}
+
+func TestDelegationRenewal(t *testing.T) {
+	_, key, _ := ed25519.GenerateKey(nil)
+	srv, err := NewServer(quiet(), key, func(time.Time) (bool, time.Duration) { return true, 0 })
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := srv.expires.Load()
+	if want := time.Now().Add(certLifetime).Unix(); first < want-5 || first > want+5 {
+		t.Errorf("delegation expires at %d, want about %d", first, want)
+	}
+	if n := len(srv.online.Load().certs); n != 5 {
+		t.Errorf("%d certificate variants, want 5", n)
+	}
+	srv.now = func() time.Time { return time.Now().Add(time.Hour) }
+	if err := srv.renew(); err != nil {
+		t.Fatal(err)
+	}
+	if srv.expires.Load() <= first {
+		t.Error("renewal did not extend the delegation")
+	}
+}
+
+func TestParseKey(t *testing.T) {
+	for _, bad := range []string{"", "not base64!", "AAAA"} {
+		if _, err := ParseKey(bad); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
