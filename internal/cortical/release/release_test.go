@@ -481,3 +481,189 @@ func (n *testNode) acceptPending(t *testing.T, public ed25519.PublicKey) {
 	os.Remove(n.dir.PendingSig())
 }
 
+func TestGossipSpreadsOnlyGoodReleases(t *testing.T) {
+	private, public := testKeys(t)
+	nodes := startNodes(t, public, "ewr", "fra", "syd")
+	ewr, fra, syd := nodes[0], nodes[1], nodes[2]
+	ctx := context.Background()
+	bundle, sig := buildRelease(t, private, 100, "one")
+
+	ewr.install(t, bundle, sig, State{Version: 100, Healthy: true, Held: true})
+	if err := fra.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fra.pending(public); ok {
+		t.Fatal("a held release was pulled before it was promoted")
+	}
+	resp, err := http.Get(url(ewr.addr, ewr.gossip.mustPort(), bundlePath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Errorf("a held bundle is downloadable: %s", resp.Status)
+	}
+
+	if _, err := ewr.dir.Promote(); err != nil {
+		t.Fatal(err)
+	}
+	if err := fra.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := fra.pending(public); !ok || v != 100 {
+		t.Fatalf("promoted release not pulled: version %d, ok %v", v, ok)
+	}
+	if info, _ := os.Stat(fra.dir.PendingBundle()); info.Mode().Perm() != 0o600 {
+		t.Errorf("pending bundle mode = %v", info.Mode().Perm())
+	}
+	fra.acceptPending(t, public)
+
+	ewr.dir.Save(State{Version: 100, Healthy: false, Note: "down"})
+	if err := syd.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := syd.pending(public); !ok || v != 100 {
+		t.Fatalf("release did not spread through a second node: version %d, ok %v", v, ok)
+	}
+	syd.acceptPending(t, public)
+
+	if err := fra.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fra.pending(public); ok {
+		t.Error("a node pulled a release it already has")
+	}
+
+	next, nextSig := buildRelease(t, private, 200, "two")
+	ewr.install(t, next, nextSig, State{Version: 200, Healthy: false, Note: "self-check failed"})
+	if err := fra.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fra.pending(public); ok {
+		t.Error("a release was pulled from a node where it is unhealthy")
+	}
+	ewr.dir.Save(State{Version: 200, Healthy: true})
+	state, _ := fra.dir.Load()
+	state.FailedVersion = 200
+	fra.dir.Save(state)
+	if err := fra.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fra.pending(public); ok {
+		t.Error("a release that already failed here was pulled again")
+	}
+	if err := syd.gossip.RoundOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := syd.pending(public); !ok || v != 200 {
+		t.Errorf("newer release not pulled: version %d, ok %v", v, ok)
+	}
+
+	closed, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := uint16(closed.Addr().(*net.TCPAddr).Port)
+	closed.Close()
+	statuses := Collect(ctx, NewClient(), []Peer{{"ewr", ewr.addr, ewr.port}, {"fra", fra.addr, fra.port}, {"gone", ewr.addr, gone}}, 1)
+	if statuses[0].Info.Version != 200 || statuses[0].Info.Name != "ewr" || statuses[1].Info.Version != 100 || statuses[2].Err == nil {
+		t.Errorf("statuses = %+v", statuses)
+	}
+}
+
+func (g *Gossip) mustPort() uint16 {
+	c, _ := g.Cluster()
+	return c.Listen.Port()
+}
+
+func TestGossipRejectsBadPeers(t *testing.T) {
+	private, public := testKeys(t)
+	ctx := context.Background()
+
+	t.Run("forged signature", func(t *testing.T) {
+		nodes := startNodes(t, public, "evil", "fra")
+		forger, _ := testKeys(t)
+		bundle, sig := buildRelease(t, forger, 900, "forged")
+		nodes[0].install(t, bundle, sig, State{Version: 900, Healthy: true})
+		if err := nodes[1].gossip.RoundOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(nodes[1].dir.PendingSig()) || fileExists(nodes[1].dir.PendingBundle()) {
+			t.Error("a release signed by another key reached the inbox")
+		}
+	})
+	t.Run("swapped bundle", func(t *testing.T) {
+		nodes := startNodes(t, public, "evil", "fra")
+		_, sig := buildRelease(t, private, 900, "real")
+		forger, _ := testKeys(t)
+		other, _ := buildRelease(t, forger, 900, "malicious")
+		nodes[0].install(t, other, sig, State{Version: 900, Healthy: true})
+		if err := nodes[1].gossip.RoundOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(nodes[1].dir.PendingSig()) || fileExists(nodes[1].dir.PendingBundle()) {
+			t.Error("a bundle that does not match its signature reached the inbox")
+		}
+		if entries, _ := os.ReadDir(nodes[1].dir.Inbox()); len(entries) != 0 {
+			t.Errorf("partial download left behind: %v", entries)
+		}
+	})
+	t.Run("replayed old release", func(t *testing.T) {
+		nodes := startNodes(t, public, "evil", "fra")
+		old, oldSig := buildRelease(t, private, 50, "old")
+		nodes[0].install(t, old, oldSig, State{Version: 999, Healthy: true})
+		current, currentSig := buildRelease(t, private, 100, "current")
+		nodes[1].install(t, current, currentSig, State{Version: 100, Healthy: true})
+		if err := nodes[1].gossip.RoundOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(nodes[1].dir.PendingSig()) {
+			t.Error("an old signed release advertised under a higher version reached the inbox")
+		}
+	})
+	t.Run("apply in progress", func(t *testing.T) {
+		nodes := startNodes(t, public, "ewr", "fra")
+		bundle, sig := buildRelease(t, private, 100, "one")
+		nodes[0].install(t, bundle, sig, State{Version: 100, Healthy: true})
+		os.WriteFile(nodes[1].dir.PendingSig(), []byte("busy"), 0o600)
+		if err := nodes[1].gossip.RoundOnce(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if fileExists(nodes[1].dir.PendingBundle()) {
+			t.Error("a second release was fetched while one is pending")
+		}
+	})
+}
+
+func TestGossipRunConverges(t *testing.T) {
+	private, public := testKeys(t)
+	nodes := startNodes(t, public, "ewr", "fra", "syd", "gru")
+	for _, n := range nodes {
+		n.gossip.Fanout = 1
+	}
+	bundle, sig := buildRelease(t, private, 100, "one")
+	nodes[0].install(t, bundle, sig, State{Version: 100, Healthy: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		done := 0
+		for _, n := range nodes {
+			if _, ok := n.pending(public); ok {
+				n.acceptPending(t, public)
+			}
+			if state, _ := n.dir.Load(); state.Version == 100 {
+				done++
+			}
+			if err := n.gossip.RoundOnce(ctx); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if done == len(nodes) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d nodes converged", done, len(nodes))
+		}
+	}
+}
