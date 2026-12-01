@@ -475,3 +475,53 @@ func entry(id, name, state, hash string) string {
 	return `{"Id":"` + id + `","Name":"` + name + `","State":{"Status":"` + state + `","ExitCode":0},"Config":{"Labels":{"warpstack.managed":"true","warpstack.spec":"` + hash + `","warpstack.job":"j","warpstack.image":"img"}}}`
 }
 
+func TestSyncCleansUpDuplicatesAndHalfCreatedContainers(t *testing.T) {
+	m, host, plan, _ := testManager(t)
+	ctx := context.Background()
+	echo := entry("e1", "ws-echo-srv", "running", plan[1].Hash)
+
+	host.ps = "[" + entry("a1", "ws-grafana-web", "created", "old") + "," + entry("a2", "ws-grafana-web", "created", "older") + "," + echo + "]"
+	if err := m.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.calls) != 3 || host.calls[0] != "rm --force a1" || host.calls[1] != "rm --force a2" || !strings.HasPrefix(host.calls[2], "--cgroup-manager cgroupfs run --detach --name ws-grafana-web") {
+		t.Fatalf("two leftovers with one name: ran %q", host.calls)
+	}
+
+	host.calls = nil
+	host.ps = "[" + entry("a3", "ws-grafana-web", "created", plan[0].Hash) + "," + echo + "]"
+	m.starts = map[string]*attempt{}
+	if err := m.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.calls) != 2 || host.calls[0] != "rm --force a3" || !strings.HasPrefix(host.calls[1], "--cgroup-manager cgroupfs run") {
+		t.Errorf("a container that never started (or lost its task in a reboot) must be recreated, ran %q", host.calls)
+	}
+
+	host.calls = nil
+	host.ps = "[" + entry("a4", "ws-grafana-web", "exited", plan[0].Hash) + "," + entry("a5", "ws-grafana-web", "running", plan[0].Hash) + "," + entry("a6", "ws-grafana-web", "running", "old") + "," + echo + "]"
+	if err := m.Sync(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if len(host.calls) != 2 || host.calls[0] != "rm --force a4" || host.calls[1] != "rm --force a6" {
+		t.Errorf("the running container with the current spec must be kept and the others removed, ran %q", host.calls)
+	}
+
+	host.calls = nil
+	host.fail = "rm --force a7"
+	host.ps = "[" + entry("a7", "ws-grafana-web", "running", "old") + "," + echo + "]"
+	if err := m.Sync(ctx); err == nil || !strings.Contains(err.Error(), "a7") || len(host.calls) != 1 {
+		t.Errorf("a failed removal must be reported and must not be followed by a start: %v, %q", err, host.calls)
+	}
+}
+
+func TestHiddenFailure(t *testing.T) {
+	quietOutput := "time=\"2026-12-01T00:00:00Z\" level=warning msg=\"something minor\"\n"
+	if got := hiddenFailure(quietOutput); got != "" {
+		t.Errorf("a warning is not a failure: %q", got)
+	}
+	loud := quietOutput + "time=\"2026-12-01T00:55:15Z\" level=error msg=\"1 errors:\\nmultiple IDs found with provided prefix: ws-whoami-web\"\n"
+	if got := hiddenFailure(loud); !strings.Contains(got, "multiple IDs found") {
+		t.Errorf("an error logged by a command that exits 0 was missed: %q", got)
+	}
+}
