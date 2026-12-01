@@ -1,4 +1,6 @@
 cluster {
+  wildcard_domains: "corvaglianetworks.com"
+  acme_thumbprint: "4TRZy9VX04TQWKwMtGCW9EB9OgHSznZMAHNaLgHX8p0"
   asn: 401144
   announce: "23.165.68.0/24"
   announce: "2602:81e:e000::/48"
@@ -17,7 +19,234 @@ providers {
   neighbors { address: "169.254.169.254" asn: 64515 multihop: 2 }
   neighbors { address: "2001:19f0:ffff::1" asn: 64515 multihop: 2 }
 }
-sites { name: "bom" communities: "64600:4637" }
-sites { name: "del" communities: "64600:4637" communities: "64600:6453" }
-sites { name: "mex" communities: "64600:3356" communities: "64600:3549" }
-sites { name: "dfw" communities: "64600:3257" }
+sites { name: "ewr" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "mia" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "dfw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:1299" }
+sites { name: "mex" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "gru" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "fra" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "waw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "jnb" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:37271" }
+sites { name: "bom" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:4755" communities: "64600:6453" }
+sites { name: "del" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:4755" communities: "64600:6453" }
+sites { name: "sin" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "syd" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:1221" }
+providers {
+  name: "hosthatch"
+  bgp_password_secret: "hosthatch_bgp"
+  neighbors { address: "169.254.169.254" asn: 65473 multihop: 2 }
+  neighbors { address: "2605:4840:ffff::179" asn: 65473 multihop: 2 }
+}
+sites { name: "lax" communities: "63473:2020" communities: "63473:2160" communities: "63473:2190" communities: "65535:0" }
+sites { name: "nrt" communities: "65500:10000" communities: "65535:0" communities: "63473:2190" }
+sites { name: "sjc" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "tyo" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "icn" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "mad" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:6939" communities: "20473:6601" }
+services {
+  name: "http"
+  addresses: "23.165.68.3"
+  addresses: "2602:81e:e000::3"
+}
+services {
+  name: "ntp"
+  addresses: "23.165.68.42"
+  addresses: "2602:81e:e000::42"
+}
+time_sources {
+  servers: "time.nist.gov"
+  servers: "ptbtime1.ptb.de"
+  servers: "ptbtime2.ptb.de"
+  servers: "ntp.nict.jp"
+  servers: "time.nrc.ca"
+}
+time_sources {
+  sites: "ewr" sites: "mia" sites: "dfw" sites: "sjc" sites: "lax" sites: "mex"
+  servers: "time.nist.gov"
+  servers: "tick.usno.navy.mil"
+  servers: "tock.usno.navy.mil"
+  servers: "time.nrc.ca"
+  servers: "time.chu.nrc.ca"
+}
+time_sources {
+  sites: "gru"
+  servers: "a.st1.ntp.br"
+  servers: "b.st1.ntp.br"
+  servers: "c.st1.ntp.br"
+  servers: "d.st1.ntp.br"
+  servers: "gps.ntp.br"
+}
+time_sources {
+  sites: "fra" sites: "waw" sites: "mad"
+  servers: "ptbtime1.ptb.de"
+  servers: "ptbtime2.ptb.de"
+  servers: "tempus1.gum.gov.pl"
+  servers: "hora.roa.es"
+  servers: "ntp1.npl.co.uk"
+  servers: "ntp1.inrim.it"
+}
+time_sources {
+  sites: "jnb"
+  servers: "time.nmisa.org"
+  servers: "ptbtime1.ptb.de"
+  servers: "ptbtime2.ptb.de"
+  servers: "ntp1.npl.co.uk"
+  servers: "hora.roa.es"
+}
+time_sources {
+  sites: "bom" sites: "del"
+  servers: "time.nplindia.org"
+  servers: "time.nplindia.in"
+  servers: "nets.org.sg"
+  servers: "ptbtime1.ptb.de"
+  servers: "ntp.nict.jp"
+}
+time_sources {
+  sites: "sin"
+  servers: "nets.org.sg"
+  servers: "time1.nimt.or.th"
+  servers: "ntp.nict.jp"
+  servers: "stdtime.gov.hk"
+  servers: "time.stdtime.gov.tw"
+}
+time_sources {
+  sites: "syd"
+  servers: "msltime1.measurement.govt.nz"
+  servers: "ntp.nict.jp"
+  servers: "nets.org.sg"
+  servers: "time.stdtime.gov.tw"
+  servers: "stdtime.gov.hk"
+}
+time_sources {
+  sites: "tyo" sites: "nrt" sites: "icn"
+  servers: "ntp.nict.jp"
+  servers: "time.stdtime.gov.tw"
+  servers: "clock.stdtime.gov.tw"
+  servers: "stdtime.gov.hk"
+}
+mesh {
+  prefix: "2602:81e:e00f::/48"
+  port: 51820
+}
+release {
+  public_key: "8bzmZdfYgcuXHfBtJJZvkQZX2RopDI6Qnffuj6GhL0k="
+  port: 7400
+}
+jobs {
+  id: "store"
+  spec {
+    containers {
+      name: "vm"
+      image: "docker.io/victoriametrics/victoria-metrics:v1.157.0"
+      args: "-storageDataPath=/storage"
+      args: "-retentionPeriod=30d"
+      args: "-httpListenAddr=:8428"
+      args: "-enableTCP6"
+      args: "-promscrape.config=/etc/scrape.yml"
+      args: "-memory.allowedBytes=256MiB"
+      ports { name: "http" port: 8428 protocol: PROTOCOL_TCP }
+      mounts { source: "data" target: "/storage" }
+      files {
+        path: "/etc/scrape.yml"
+        content:
+          "scrape_configs:\n"
+          "- job_name: warpstack\n"
+          "  scrape_interval: 15s\n"
+          "  http_sd_configs:\n"
+          "  - url: http://mesh.internal:7401/sd\n"
+      }
+      resources { cpu_milli: 500 mem_bytes: 536870912 }
+      health { http { path: "/health" port: 8428 } interval_s: 30 failure_threshold: 6 }
+    }
+  }
+}
+jobs {
+  id: "grafana"
+  spec {
+    containers {
+      name: "web"
+      image: "docker.io/grafana/grafana:13.3.2"
+      ports { name: "http" port: 3000 protocol: PROTOCOL_TCP }
+      env { name: "GF_SERVER_ROOT_URL" literal: "https://grafana.corvaglianetworks.com" }
+      env { name: "GF_AUTH_JWT_ENABLED" literal: "true" }
+      env { name: "GF_AUTH_JWT_HEADER_NAME" literal: "X-Pomerium-Jwt-Assertion" }
+      env { name: "GF_AUTH_JWT_EMAIL_CLAIM" literal: "email" }
+      env { name: "GF_AUTH_JWT_USERNAME_CLAIM" literal: "email" }
+      env { name: "GF_AUTH_JWT_JWK_SET_URL" literal: "https://grafana.corvaglianetworks.com/.well-known/pomerium/jwks.json" }
+      env { name: "GF_AUTH_JWT_AUTO_SIGN_UP" literal: "true" }
+      env { name: "GF_AUTH_JWT_CACHE_TTL" literal: "60m" }
+      env { name: "GF_AUTH_SIGNOUT_REDIRECT_URL" literal: "https://grafana.corvaglianetworks.com/.pomerium/sign_out" }
+      env { name: "GF_AUTH_DISABLE_LOGIN_FORM" literal: "true" }
+      env { name: "GF_AUTH_BASIC_ENABLED" literal: "false" }
+      env { name: "GF_USERS_ALLOW_SIGN_UP" literal: "false" }
+      env { name: "GF_USERS_AUTO_ASSIGN_ORG_ROLE" literal: "Admin" }
+      env { name: "GF_ANALYTICS_REPORTING_ENABLED" literal: "false" }
+      env { name: "GF_ANALYTICS_CHECK_FOR_UPDATES" literal: "false" }
+      env { name: "GF_PLUGINS_PREINSTALL_DISABLED" literal: "true" }
+      env { name: "GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES" literal: "false" }
+      env { name: "GF_SECURITY_ADMIN_PASSWORD" secret_ref: "grafana_admin_password" }
+      mounts { source: "data" target: "/var/lib/grafana" }
+      files {
+        path: "/etc/grafana/provisioning/datasources/store.yaml"
+        content:
+          "apiVersion: 1\n"
+          "datasources:\n"
+          "- name: VictoriaMetrics\n"
+          "  type: prometheus\n"
+          "  access: proxy\n"
+          "  url: http://store.mesh.internal:8428\n"
+          "  isDefault: true\n"
+      }
+      # warpstack-dashboards begin
+      files {
+        path: "/etc/grafana/provisioning/dashboards/warpstack.yaml"
+        content: "apiVersion: 1\nproviders:\n- name: warpstack\n  folder: warpstack\n  type: file\n  disableDeletion: true\n  allowUiUpdates: false\n  updateIntervalSeconds: 60\n  options:\n    path: /etc/grafana/dashboards\n"
+      }
+      files {
+        path: "/etc/grafana/dashboards/overview.json"
+        content: "{\"uid\":\"warpstack-overview\",\"title\":\"warpstack overview\",\"tags\":[\"warpstack\"],\"timezone\":\"browser\",\"schemaVersion\":39,\"version\":1,\"refresh\":\"30s\",\"time\":{\"from\":\"now-3h\",\"to\":\"now\"},\"panels\":[{\"type\":\"stat\",\"title\":\"Nodes reporting\",\"targets\":[{\"refId\":\"A\",\"expr\":\"count(up{job=\\\"warpstack\\\"} == 1)\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"red\",\"value\":null},{\"color\":\"green\",\"value\":1}]}},\"overrides\":[]},\"id\":1,\"gridPos\":{\"x\":0,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"stat\",\"title\":\"Nodes announcing\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum(warpstack_bgp_announcing)\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"red\",\"value\":null},{\"color\":\"green\",\"value\":1}]}},\"overrides\":[]},\"id\":2,\"gridPos\":{\"x\":3,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"stat\",\"title\":\"BGP sessions down\",\"targets\":[{\"refId\":\"A\",\"expr\":\"count(warpstack_bgp_session_up == 0) or vector(0)\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"green\",\"value\":null},{\"color\":\"red\",\"value\":1}]}},\"overrides\":[]},\"id\":3,\"gridPos\":{\"x\":6,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"stat\",\"title\":\"Daemons down\",\"targets\":[{\"refId\":\"A\",\"expr\":\"count(warpstack_daemon_up == 0) or vector(0)\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"green\",\"value\":null},{\"color\":\"red\",\"value\":1}]}},\"overrides\":[]},\"id\":4,\"gridPos\":{\"x\":9,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"stat\",\"title\":\"Nodes with unsynced clock\",\"targets\":[{\"refId\":\"A\",\"expr\":\"count(warpstack_ntp_synced == 0) or vector(0)\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"green\",\"value\":null},{\"color\":\"red\",\"value\":1}]}},\"overrides\":[]},\"id\":5,\"gridPos\":{\"x\":12,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"stat\",\"title\":\"Containers down\",\"targets\":[{\"refId\":\"A\",\"expr\":\"count(warpstack_job_container_running == 0) or vector(0)\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"green\",\"value\":null},{\"color\":\"red\",\"value\":1}]}},\"overrides\":[]},\"id\":6,\"gridPos\":{\"x\":15,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"stat\",\"title\":\"Releases in use\",\"targets\":[{\"refId\":\"A\",\"expr\":\"count(count_values(\\\"version\\\", warpstack_release_version))\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"green\",\"value\":null},{\"color\":\"yellow\",\"value\":2}]}},\"overrides\":[]},\"id\":7,\"gridPos\":{\"x\":18,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"stat\",\"title\":\"Soonest certificate expiry\",\"targets\":[{\"refId\":\"A\",\"expr\":\"min((warpstack_cert_not_after_timestamp_seconds > 0) - time()) / 86400\",\"instant\":true}],\"options\":{\"reduceOptions\":{\"calcs\":[\"lastNotNull\"],\"fields\":\"\",\"values\":false},\"colorMode\":\"value\",\"graphMode\":\"none\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"d\",\"decimals\":0,\"thresholds\":{\"mode\":\"absolute\",\"steps\":[{\"color\":\"red\",\"value\":null},{\"color\":\"yellow\",\"value\":14},{\"color\":\"green\",\"value\":30}]}},\"overrides\":[]},\"id\":8,\"gridPos\":{\"x\":21,\"y\":0,\"w\":3,\"h\":4}},{\"type\":\"timeseries\",\"title\":\"DNS responses per second, by node\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (node) (rate(warpstack_dns_responses_total[5m]))\",\"legendFormat\":\"{{node}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"reqps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":9,\"gridPos\":{\"x\":0,\"y\":4,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"DNS responses per second, by response code\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (rcode) (rate(warpstack_dns_responses_total[5m]))\",\"legendFormat\":\"{{rcode}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"reqps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":10,\"gridPos\":{\"x\":12,\"y\":4,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"HTTP requests per second, by node\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (node) (rate(warpstack_http_requests_total[5m]))\",\"legendFormat\":\"{{node}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"reqps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":11,\"gridPos\":{\"x\":0,\"y\":12,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"HTTP requests per second, by site and status\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (host, code) (rate(warpstack_http_requests_total[5m]))\",\"legendFormat\":\"{{host}} {{code}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"reqps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":12,\"gridPos\":{\"x\":12,\"y\":12,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"NTP requests per second, by node\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (node) (rate(warpstack_ntp_requests_total[5m]))\",\"legendFormat\":\"{{node}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"reqps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":13,\"gridPos\":{\"x\":0,\"y\":20,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"NTP requests dropped per second\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (node) (rate(warpstack_ntp_rate_limited_total[5m]))\",\"legendFormat\":\"{{node}} rate limited\"},{\"refId\":\"B\",\"expr\":\"sum by (node) (rate(warpstack_ntp_invalid_total[5m]))\",\"legendFormat\":\"{{node}} invalid\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"reqps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":14,\"gridPos\":{\"x\":12,\"y\":20,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"Clock offset from NTP time\",\"targets\":[{\"refId\":\"A\",\"expr\":\"warpstack_ntp_clock_offset_seconds\",\"legendFormat\":\"{{node}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"s\",\"min\":null,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":15,\"gridPos\":{\"x\":0,\"y\":28,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"Oldest mesh handshake, per node\",\"targets\":[{\"refId\":\"A\",\"expr\":\"max by (node) (time() - (warpstack_mesh_peer_last_handshake_timestamp_seconds > 0))\",\"legendFormat\":\"{{node}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"s\",\"min\":null,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":16,\"gridPos\":{\"x\":12,\"y\":28,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"Mesh traffic sent, by node\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (node) (rate(warpstack_mesh_peer_sent_bytes_total[5m]))\",\"legendFormat\":\"{{node}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"Bps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":17,\"gridPos\":{\"x\":0,\"y\":36,\"w\":12,\"h\":8}},{\"type\":\"timeseries\",\"title\":\"HTTP bytes sent, by site\",\"targets\":[{\"refId\":\"A\",\"expr\":\"sum by (host) (rate(warpstack_http_response_bytes_total[5m]))\",\"legendFormat\":\"{{host}}\"}],\"options\":{\"legend\":{\"displayMode\":\"list\",\"placement\":\"bottom\",\"showLegend\":true},\"tooltip\":{\"mode\":\"multi\",\"sort\":\"desc\"}},\"fieldConfig\":{\"defaults\":{\"unit\":\"Bps\",\"min\":0,\"custom\":{\"fillOpacity\":8,\"showPoints\":\"never\",\"lineWidth\":1}},\"overrides\":[]},\"id\":18,\"gridPos\":{\"x\":12,\"y\":36,\"w\":12,\"h\":8}},{\"type\":\"table\",\"title\":\"BGP sessions (1 = established)\",\"targets\":[{\"refId\":\"A\",\"expr\":\"warpstack_bgp_session_up\",\"format\":\"table\",\"instant\":true}],\"transformations\":[{\"id\":\"organize\",\"options\":{\"excludeByName\":{\"Time\":true,\"__name__\":true,\"instance\":true,\"job\":true},\"renameByName\":{\"Value\":\"up\"}}}],\"options\":{\"showHeader\":true,\"cellHeight\":\"sm\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\"},\"overrides\":[]},\"id\":19,\"gridPos\":{\"x\":0,\"y\":44,\"w\":12,\"h\":10}},{\"type\":\"table\",\"title\":\"Release on each node\",\"targets\":[{\"refId\":\"A\",\"expr\":\"warpstack_release_version\",\"format\":\"table\",\"instant\":true}],\"transformations\":[{\"id\":\"organize\",\"options\":{\"excludeByName\":{\"Time\":true,\"__name__\":true,\"instance\":true,\"job\":true},\"renameByName\":{\"Value\":\"release\"}}}],\"options\":{\"showHeader\":true,\"cellHeight\":\"sm\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\"},\"overrides\":[]},\"id\":20,\"gridPos\":{\"x\":12,\"y\":44,\"w\":6,\"h\":10}},{\"type\":\"table\",\"title\":\"Daemons (1 = answering)\",\"targets\":[{\"refId\":\"A\",\"expr\":\"warpstack_daemon_up\",\"format\":\"table\",\"instant\":true}],\"transformations\":[{\"id\":\"organize\",\"options\":{\"excludeByName\":{\"Time\":true,\"__name__\":true,\"instance\":true,\"job\":true},\"renameByName\":{\"Value\":\"up\"}}}],\"options\":{\"showHeader\":true,\"cellHeight\":\"sm\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\"},\"overrides\":[]},\"id\":21,\"gridPos\":{\"x\":18,\"y\":44,\"w\":6,\"h\":10}},{\"type\":\"table\",\"title\":\"Certificates: days until expiry\",\"targets\":[{\"refId\":\"A\",\"expr\":\"((warpstack_cert_not_after_timestamp_seconds > 0) - time()) / 86400\",\"format\":\"table\",\"instant\":true}],\"transformations\":[{\"id\":\"organize\",\"options\":{\"excludeByName\":{\"Time\":true,\"__name__\":true,\"instance\":true,\"job\":true},\"renameByName\":{\"Value\":\"days\"}}}],\"options\":{\"showHeader\":true,\"cellHeight\":\"sm\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"d\"},\"overrides\":[]},\"id\":22,\"gridPos\":{\"x\":0,\"y\":54,\"w\":12,\"h\":8}},{\"type\":\"table\",\"title\":\"Containers (1 = running)\",\"targets\":[{\"refId\":\"A\",\"expr\":\"warpstack_job_container_running\",\"format\":\"table\",\"instant\":true}],\"transformations\":[{\"id\":\"organize\",\"options\":{\"excludeByName\":{\"Time\":true,\"__name__\":true,\"instance\":true,\"job\":true},\"renameByName\":{\"Value\":\"running\"}}}],\"options\":{\"showHeader\":true,\"cellHeight\":\"sm\"},\"fieldConfig\":{\"defaults\":{\"unit\":\"none\"},\"overrides\":[]},\"id\":23,\"gridPos\":{\"x\":12,\"y\":54,\"w\":12,\"h\":8}}]}\n"
+      }
+      # warpstack-dashboards end
+      resources { cpu_milli: 1000 mem_bytes: 1073741824 }
+      health { http { path: "/api/health" port: 3000 } interval_s: 30 failure_threshold: 20 }
+    }
+  }
+}
+jobs {
+  id: "pomerium"
+  spec {
+    containers {
+      name: "proxy"
+      image: "docker.io/pomerium/pomerium:v0.34.2"
+      ports { name: "http" port: 8081 protocol: PROTOCOL_TCP }
+      env { name: "IDP_CLIENT_ID" secret_ref: "github_client_id" }
+      env { name: "IDP_CLIENT_SECRET" secret_ref: "github_client_secret" }
+      env { name: "SHARED_SECRET" secret_ref: "pomerium_shared_secret" }
+      env { name: "COOKIE_SECRET" secret_ref: "pomerium_cookie_secret" }
+      env { name: "SIGNING_KEY" secret_ref: "pomerium_signing_key" }
+      files {
+        path: "/pomerium/config.yaml"
+        content:
+          "address: \"[::]:8081\"\n"
+          "insecure_server: true\n"
+          "authenticate_service_url: https://authenticate.corvaglianetworks.com\n"
+          "idp_provider: github\n"
+          "routes:\n"
+          "- from: https://grafana.corvaglianetworks.com\n"
+          "  to: http://grafana.mesh.internal:3000\n"
+          "  pass_identity_headers: true\n"
+          "  allow_websockets: true\n"
+          "  policy:\n"
+          "  - allow:\n"
+          "      or:\n"
+          "      - email:\n"
+          "          is: david@corvaglia.dev\n"
+      }
+      resources { cpu_milli: 500 mem_bytes: 536870912 }
+      health { tcp { port: 8081 } interval_s: 30 failure_threshold: 6 }
+    }
+  }
+}
+placements { job_id: "store" nodes: "dfw" }
+placements { job_id: "grafana" nodes: "dfw" }
+placements { job_id: "pomerium" nodes: "dfw" }
