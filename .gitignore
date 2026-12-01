@@ -35,4 +35,8 @@ go.work.sum
 *.pb.go
 
 secrets.local
+deploy/*/tls/
 bin/
+deploy/*/nodes.local
+deploy/*/mesh.local
+deploy/*/release.key
