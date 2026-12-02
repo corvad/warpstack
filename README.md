@@ -1,74 +1,45 @@
-# warpstack componenets
+# warpstack
 
-warpstack is a Borg-style control plane for an anycast network. It schedules workloads, directs traffic flows, handles certificate issuance, manages DNS records, and handles releases across the fleet.
+Control plane for my anycast network (AS401144), loosely modeled on Borg. Every node runs `corticald`, which handles BGP, DNS, the websites, NTP/NTS/Roughtime, STUN, a WireGuard mesh between nodes, and containers.
 
-## cochrane
+## corticald
 
-Ansible & infrastructure management. Used mostly for bootstrapping.
-- WireGuard keys + tunnels
-- BIRD configs, BGP sessions, DNS anycast, filters
-- etcd peering over public IPs, mTLS certs
-- ufw base rules, SSH, and systemd unit for corticald
+Each piece runs as its own systemd unit off the same binary.
 
-## cortical
-A binary called `corticald` runs on every node with the following subsystems.
+```
+bgpd, netd    GoBGP; peers and prefixes come from the cluster config
+dnsd          authoritative DNS for deploy/*/zones
+httpd         static sites, redirects, proxies; ACME HTTP-01 on every node
+ntpd          NTP off chrony's clock, recvmmsg batching, per-client limits
+nts           NTS-KE on 4460 and authenticated NTP (RFC 8915)
+roughtime     Google, IETF drafts 01-19 and RFC 10049, ports 2002 and 5319
+stund         STUN on 3478
+mesh          WireGuard between every node
+gossipd       ships releases and config over the mesh
+drone         containers with containerd and gVisor
+sickbay       health checks (plus selfcheck after a release)
+```
 
-### drone
-- Reconcile job placement against desired state
-- Workloads run with containerd
+## Running it
 
-### sickbay
-- Local health checks and status reporting
-- Reports the status to subspace and etcd
+```
+make check              vet, tests, gofmt
+make release            build, sign, canary, promote
+make rollout            install or rejoin every node
+make deploy IP=x.x.x.x  join one node
+```
 
-### store
-- Local bbolt cache of last known state, used when etcd is unreachable or at boot.
+`secrets.local`, `release.key`, `nodes.local` and `mesh.local` stay out of git.
 
-### certd
-- Get certificates from etcd and write them to disk for transporter.
+## Live
 
-### sytemd unit
-- Watchdog
+- https://time.corvaglianetworks.com
+- https://stun.corvaglianetworks.com
+- https://corvaglianetworks.com/metrics/
 
-## subspace
-- Gossip-based memberlist across nodes
-- Allows reading of liveness, withdrawal, RTT/loss sampling for topology
+## Todo
 
-## etcd
-- Voters on nearby PoPs
-- Nodes outside the "home region" will use etcd proxy.
-- Contains job state, placements, releases, link costs, certs, zone data, and audit logging
-- Periodic encrypted snapshots to external S3
-
-## Controllers
-- The following services run primaries on any node elected through etcd. Limited to only being in the home-region.
-
-### queen
-- Places jobs by constraints, region presence, and affinity.
-- Reschedules if subspace shows node offline
-
-### topology
-- A service to build an adaptive mesh layout
-- Maintains an RTT/loss matrix from subspace data and picks mesh edges (2)
-
-### steering
-- Manages the BGP prefixes
-
-### pki
-- ACME issuer
-
-### zonegen
-- Render the DNS zone updates and reload NSD
-- 
-
-## transporter
-- Edge proxy: TLS termination, caching, forwarding over the backbone
-
-## Platform
-
-### apiserver
-- REST API for CLI and GUI
-
-### warp (CLI)
-
-### viewscreen (GUI)
+- queen: job placement by region and affinity
+- topology: pick mesh edges from RTT and loss
+- transporter: edge proxy over the backbone
+- CLI and web UI
