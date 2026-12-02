@@ -87,7 +87,7 @@ func validateCluster(c *warpstackv1.Cluster) ([]netip.Prefix, error) {
 		return nil, fmt.Errorf("acme_thumbprint %q: want the base64url SHA-256 thumbprint of the ACME account key", t)
 	}
 	for i, d := range c.GetWildcardDomains() {
-		if _, err := netip.ParseAddr(d); err == nil || !validTimeServer(d) || !strings.Contains(d, ".") || d != strings.ToLower(d) || strings.HasSuffix(d, ".") || slices.Index(c.GetWildcardDomains(), d) != i {
+		if _, err := netip.ParseAddr(d); err == nil || !validHostname(d) || slices.Index(c.GetWildcardDomains(), d) != i {
 			return nil, fmt.Errorf("wildcard_domains: %q must be a lowercase domain name, listed once", d)
 		}
 	}
@@ -238,6 +238,10 @@ func validTimeServer(s string) bool {
 	if _, err := netip.ParseAddr(s); err == nil {
 		return true
 	}
+	return validHostname(s)
+}
+
+func validHostname(s string) bool {
 	if s == "" || len(s) > 253 || !strings.Contains(s, ".") {
 		return false
 	}
