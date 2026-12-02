@@ -37,17 +37,17 @@ func TestLookup(t *testing.T) {
 }
 
 func TestRejectsGarbage(t *testing.T) {
-	if _, err := FromBytes([]byte("not a database at all")); err == nil {
+	if _, err := parse([]byte("not a database at all")); err == nil {
 		t.Error("garbage parsed")
 	}
 	data, err := os.ReadFile("testdata/ipinfo_lite.mmdb")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := FromBytes(data[len(data)/2:]); err == nil {
+	if _, err := parse(data[len(data)/2:]); err == nil {
 		t.Error("a truncated database parsed")
 	}
-	db, err := FromBytes(data)
+	db, err := parse(data)
 	if err != nil {
 		t.Fatal(err)
 	}

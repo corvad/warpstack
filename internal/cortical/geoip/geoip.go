@@ -81,10 +81,6 @@ func Open(path string) (*DB, error) {
 	return db, nil
 }
 
-func FromBytes(data []byte) (*DB, error) {
-	return parse(data)
-}
-
 func (db *DB) Close() error {
 	if db.mapped {
 		db.mapped = false
