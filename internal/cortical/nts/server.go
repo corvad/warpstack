@@ -177,8 +177,8 @@ func (s *Server) acceptKE(ctx context.Context, ln net.Listener) error {
 			defer func() { <-s.slots }()
 			src, _ := netip.ParseAddrPort(conn.RemoteAddr().String())
 			if s.countSelf(src) {
-				s.quiet().serveKE(ctx, conn)
 				s.self.Add(1)
+				s.quiet().serveKE(ctx, conn)
 				return
 			}
 			s.serveKE(ctx, conn)
