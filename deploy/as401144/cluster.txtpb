@@ -20,10 +20,10 @@ providers {
   neighbors { address: "2001:19f0:ffff::1" asn: 64515 multihop: 2 }
 }
 sites { name: "ewr" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "mia" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "dfw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:1299" }
-sites { name: "mex" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "gru" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "mia" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
+sites { name: "dfw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "mex" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
+sites { name: "gru" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
 sites { name: "fra" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "waw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "jnb" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:37271" }
@@ -40,7 +40,7 @@ providers {
 sites { name: "lax" communities: "63473:2020" communities: "63473:2160" communities: "63473:2190" communities: "65535:0" }
 sites { name: "nrt" communities: "65500:10000" communities: "65535:0" communities: "63473:2190" }
 sites { name: "sjc" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "tyo" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "tyo" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64603:3491" }
 sites { name: "icn" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "mad" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:6939" communities: "20473:6601" }
 services {
