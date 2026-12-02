@@ -40,3 +40,5 @@ bin/
 deploy/*/nodes.local
 deploy/*/mesh.local
 deploy/*/release.key
+*.bin
+*.before-*
