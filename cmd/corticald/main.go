@@ -262,11 +262,498 @@ func runCerts(ctx context.Context, logger *slog.Logger, args []string) error {
 	if err != nil {
 		return err
 	}
-	return dnsd.Run(ctx, logger, dnsd.Config{
-		Addr:     ":53",
-		ZoneDir:  install.ZoneDir,
-		NodeName: node.GetName(),
-	})
+	var peers []string
+	for _, p := range node.GetMesh().GetPeers() {
+		peers = append(peers, p.GetName())
+	}
+	renewer := &certs.Renewer{
+		TLSDir:    install.TLSDir,
+		WebDir:    install.WebDir,
+		Wildcards: node.GetCluster().GetWildcardDomains(),
+		Rank:      certs.Rank(node.GetName(), peers),
+		Now:       time.Now,
+		Logger:    logger,
+	}
+	switch args[0] {
+	case "status":
+		plans, err := renewer.Plan()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s is number %d of %d in the renewal order\n", node.GetName(), renewer.Rank+1, len(peers)+1)
+		keyState := "missing from the secrets, automatic renewal is off"
+		if sec, err := secrets.Load(install.SecretsPath); err == nil {
+			if encoded, ok := sec[acmeKeySecret]; ok {
+				keyState = "unreadable"
+				if key, err := certs.ParseAccountKey(encoded); err == nil {
+					keyState = "ok"
+					if thumbprint, _ := certs.Thumbprint(key); thumbprint != node.GetCluster().GetAcmeThumbprint() {
+						keyState = "does not match acme_thumbprint in the cluster config"
+					}
+				}
+			}
+		}
+		fmt.Printf("ACME account key: %s\n", keyState)
+		for _, p := range plans {
+			name := p.Host
+			if p.Wildcard {
+				name = "*." + p.Host
+			}
+			if p.Current == nil {
+				fmt.Printf("%-32s no certificate; this node orders one from %s\n", name, p.RenewAt.UTC().Format("2006-01-02 15:04Z"))
+				continue
+			}
+			if p.Wildcard && !p.Current.Wildcard {
+				fmt.Printf("%-32s the current certificate covers only %s; this node orders the wildcard from %s\n", name, p.Host, p.RenewAt.UTC().Format("2006-01-02 15:04Z"))
+				continue
+			}
+			fmt.Printf("%-32s expires %s (%d days); this node renews from %s\n", name, p.Current.NotAfter.UTC().Format("2006-01-02"), int(time.Until(p.Current.NotAfter).Hours()/24), p.RenewAt.UTC().Format("2006-01-02 15:04Z"))
+		}
+		return nil
+	case "renew":
+		sec, err := secrets.Load(install.SecretsPath)
+		if err != nil {
+			return err
+		}
+		encoded, ok := sec[acmeKeySecret]
+		if !ok {
+			logger.Info("no " + acmeKeySecret + " in the secrets, automatic renewal is off")
+			return nil
+		}
+		key, err := certs.ParseAccountKey(encoded)
+		if err != nil {
+			return err
+		}
+		thumbprint, err := certs.Thumbprint(key)
+		if err != nil {
+			return err
+		}
+		if want := node.GetCluster().GetAcmeThumbprint(); thumbprint != want {
+			return fmt.Errorf("the ACME account key has thumbprint %s but the challenge responder is configured for %s", thumbprint, want)
+		}
+		store := certStore()
+		if err := applyChallenges(ctx, store); err != nil {
+			logger.Warn("could not clear old DNS challenge records", "error", err)
+		}
+		issuer := certs.NewIssuer(key, *directory, logger)
+		renewer.Issue = func(ctx context.Context, name string, wildcard bool) ([]byte, []byte, error) {
+			if !wildcard {
+				return issuer.Issue(ctx, name)
+			}
+			cluster, err := releaseCluster()
+			if err != nil {
+				return nil, nil, fmt.Errorf("a wildcard certificate needs the mesh to reach every node's DNS: %w", err)
+			}
+			servers := map[string]string{node.GetName(): node.GetIpv4()}
+			for _, p := range node.GetMesh().GetPeers() {
+				servers[p.GetName()] = p.GetEndpoint()
+			}
+			return issuer.IssueWildcard(ctx, name, &certs.DNSPublisher{
+				Store: store,
+				Reload: func(ctx context.Context) error {
+					return passthrough(ctx, "systemctl", "reload", "warpstack-dnsd.service")
+				},
+				Client:  release.NewClient(),
+				Peers:   cluster.Peers,
+				Port:    cluster.Listen.Port(),
+				Servers: servers,
+				Lookup:  certs.LookupTXT,
+				Wait:    4 * time.Minute,
+				Poll:    5 * time.Second,
+				Logger:  logger,
+			})
+		}
+		renewed, err := renewer.Run(ctx, *force)
+		if reloadErr := reloadHTTP(ctx, renewed); reloadErr != nil {
+			return errors.Join(err, reloadErr)
+		}
+		return err
+	}
+	return usage
+}
+
+func desiredWorkloads() ([]drone.Workload, error) {
+	node, err := config.Load(install.NodeConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	if len(node.GetJobs()) == 0 {
+		return nil, nil
+	}
+	sec, err := secrets.Load(install.SecretsPath)
+	if err != nil {
+		return nil, err
+	}
+	return drone.Plan(node, sec)
+}
+
+func runJobs(ctx context.Context, args []string) error {
+	if len(args) != 1 || args[0] != "status" {
+		return errors.New("usage: corticald jobs status")
+	}
+	want, err := desiredWorkloads()
+	if err != nil {
+		return err
+	}
+	var have []drone.Container
+	if _, statErr := os.Stat(drone.Nerdctl); statErr == nil {
+		if have, err = drone.List(ctx, drone.Exec); err != nil {
+			return err
+		}
+	}
+	if len(want) == 0 && len(have) == 0 {
+		fmt.Println("no jobs are placed on this node")
+		return nil
+	}
+	actual := make(map[string]drone.Container, len(have))
+	for _, c := range have {
+		actual[c.Name] = c
+	}
+	problems := 0
+	for _, w := range want {
+		c, ok := actual[w.Name]
+		delete(actual, w.Name)
+		switch {
+		case !ok:
+			problems++
+			fmt.Printf("%-28s not created yet\n", w.Name)
+		case c.Hash != w.Hash:
+			problems++
+			fmt.Printf("%-28s %-10s outdated, will be replaced   %s\n", w.Name, c.State, c.Image)
+		default:
+			if c.State != "running" {
+				problems++
+			}
+			fmt.Printf("%-28s %-10s %s\n", w.Name, c.State, c.Image)
+		}
+	}
+	for name, c := range actual {
+		fmt.Printf("%-28s %-10s no longer placed here, will be removed\n", name, c.State)
+	}
+	if problems > 0 {
+		return fmt.Errorf("%d of %d containers are not running their current spec; see nerdctl logs <name> and journalctl -u corticald", problems, len(want))
+	}
+	return nil
+}
+
+func releaseUsage() error {
+	return errors.New("usage: corticald release <keygen|build|apply|apply-pending|promote|status|fingerprints|daemons> [flags]")
+}
+
+func runRelease(ctx context.Context, logger *slog.Logger, args []string) error {
+	if len(args) == 0 {
+		return releaseUsage()
+	}
+	dir := release.Dir(install.ReleaseDir)
+	fs := flag.NewFlagSet("release "+args[0], flag.ContinueOnError)
+	switch args[0] {
+	case "fingerprints":
+		return printFingerprints(ctx)
+	case "daemons":
+		showFingerprints()
+		return nil
+	case "keygen":
+		out := fs.String("out", "", "file to write the private key to")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if *out == "" {
+			return errors.New("release keygen needs --out")
+		}
+		private, public, err := release.GenerateKey()
+		if err != nil {
+			return err
+		}
+		f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+		if err != nil {
+			return err
+		}
+		if _, err := f.WriteString(private + "\n"); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		fmt.Println(public)
+		return nil
+	case "pubkey":
+		key := fs.String("key", "", "release private key file")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		data, err := os.ReadFile(*key)
+		if err != nil {
+			return err
+		}
+		private, err := release.ParsePrivateKey(string(data))
+		if err != nil {
+			return err
+		}
+		fmt.Println(release.PublicOf(private))
+		return nil
+	case "build":
+		var in release.Input
+		fs.StringVar(&in.ClusterDir, "cluster", "", "cluster directory with cluster.txtpb, zones and www")
+		fs.StringVar(&in.Secrets, "secrets", "", "secrets file")
+		fs.StringVar(&in.Binary, "binary", "", "linux corticald binary to ship (optional)")
+		key := fs.String("key", "", "release private key file")
+		out := fs.String("out", "", "directory to write release.tar.gz and release.sig to")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		if in.ClusterDir == "" || in.Secrets == "" || *key == "" || *out == "" {
+			return errors.New("release build needs --cluster, --secrets, --key and --out")
+		}
+		keyData, err := os.ReadFile(*key)
+		if err != nil {
+			return err
+		}
+		private, err := release.ParsePrivateKey(string(keyData))
+		if err != nil {
+			return err
+		}
+		clusterData, err := os.ReadFile(filepath.Join(in.ClusterDir, release.ConfigName))
+		if err != nil {
+			return err
+		}
+		cluster, err := config.ParseConfig(clusterData)
+		if err != nil {
+			return err
+		}
+		if !cluster.HasRelease() {
+			return errors.New("the cluster config has no release section")
+		}
+		if cluster.GetRelease().GetPublicKey() != release.PublicOf(private) {
+			return errors.New("the release key does not match public_key in the cluster config")
+		}
+		shipped, err := secrets.Load(in.Secrets)
+		if err != nil {
+			return err
+		}
+		for _, ref := range config.JobSecrets(cluster) {
+			if _, ok := shipped[ref]; !ok {
+				return fmt.Errorf("a job needs the secret %q, which is not in %s", ref, in.Secrets)
+			}
+		}
+		bundle := filepath.Join(*out, "release.tar.gz")
+		f, err := os.OpenFile(bundle, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		if err != nil {
+			return err
+		}
+		if err := release.Build(f, in); err != nil {
+			f.Close()
+			return err
+		}
+		if err := f.Close(); err != nil {
+			return err
+		}
+		sum, size, err := release.HashFile(bundle)
+		if err != nil {
+			return err
+		}
+		m := release.Manifest{Version: time.Now().Unix(), SHA256: sum, Size: size}
+		if err := os.WriteFile(filepath.Join(*out, "release.sig"), release.Sign(private, m), 0o600); err != nil {
+			return err
+		}
+		fmt.Printf("%d\n", m.Version)
+		return nil
+	case "apply", "apply-pending":
+		hold := fs.Bool("hold", false, "apply here but do not share with other nodes until promoted")
+		now := fs.Bool("now", false, "apply a pending release without the random delay")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		c, err := releaseCluster()
+		if err != nil {
+			return err
+		}
+		if err := dir.Prepare(); err != nil {
+			return err
+		}
+		a := &release.Applier{Dir: dir, PublicKey: c.PublicKey, Installed: install.BinaryPath, Run: passthrough, Logger: logger, Now: time.Now}
+		if args[0] == "apply-pending" {
+			var delay time.Duration
+			if !*now {
+				delay = time.Duration(rand.Int64N(int64(time.Minute)))
+			}
+			return a.ApplyPending(ctx, delay)
+		}
+		if fs.NArg() != 2 {
+			return errors.New("usage: corticald release apply [--hold] <release.tar.gz> <release.sig>")
+		}
+		m, err := a.Apply(ctx, fs.Arg(0), fs.Arg(1), *hold)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("release %d applied on %s\n", m.Version, c.Name)
+		return nil
+	case "promote":
+		state, err := dir.Promote()
+		if err != nil {
+			return err
+		}
+		fmt.Printf("release %d is now shared with the other nodes\n", state.Version)
+		return nil
+	case "status":
+		wait := fs.Duration("wait", 0, "keep checking for this long until every node has this node's release")
+		if err := fs.Parse(args[1:]); err != nil {
+			return err
+		}
+		client := release.NewClient()
+		deadline := time.Now().Add(*wait)
+		for {
+			c, err := releaseCluster()
+			if err != nil {
+				return err
+			}
+			state, err := dir.Load()
+			if err != nil {
+				return err
+			}
+			nodes := release.Collect(ctx, client, c.Peers, c.Listen.Port())
+			var behind []string
+			if !state.Shareable() {
+				behind = append(behind, c.Name)
+			}
+			for _, n := range nodes {
+				if n.Err != nil || n.Info.Version != state.Version || !n.Info.Healthy || n.Info.Held {
+					behind = append(behind, n.Name)
+				}
+			}
+			if len(behind) == 0 || !time.Now().Before(deadline) {
+				describe := func(version int64, held, healthy bool, note string) string {
+					switch {
+					case !healthy:
+						return fmt.Sprintf("%d UNHEALTHY %s", version, note)
+					case held:
+						return fmt.Sprintf("%d held", version)
+					}
+					return fmt.Sprintf("%d ok", version)
+				}
+				fmt.Printf("%-6s %s (this node)\n", c.Name, describe(state.Version, state.Held, state.Healthy, state.Note))
+				for _, n := range nodes {
+					if n.Err != nil {
+						fmt.Printf("%-6s unreachable: %v\n", n.Name, n.Err)
+						continue
+					}
+					fmt.Printf("%-6s %s\n", n.Name, describe(n.Info.Version, n.Info.Held, n.Info.Healthy, n.Info.Note))
+				}
+				if len(behind) > 0 {
+					return fmt.Errorf("%d of %d nodes are not on release %d: %s", len(behind), len(nodes)+1, state.Version, strings.Join(behind, " "))
+				}
+				fmt.Printf("all %d nodes are on release %d\n", len(nodes)+1, state.Version)
+				return nil
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}
+	return releaseUsage()
+}
+
+func selfcheckOnce(ctx context.Context) []string {
+	var problems []string
+	for _, unit := range install.ServiceUnits() {
+		if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run() != nil {
+			problems = append(problems, unit+" is not active")
+		}
+	}
+	zones, err := selfcheck.Zones(install.ZoneDir)
+	if err != nil {
+		problems = append(problems, err.Error())
+	}
+	for _, zone := range zones {
+		probe, cancel := context.WithTimeout(ctx, 3*time.Second)
+		if err := selfcheck.DNS(probe, "127.0.0.1:53", zone); err != nil {
+			problems = append(problems, err.Error())
+		}
+		cancel()
+	}
+	sites, err := selfcheck.Sites(install.WebDir, install.TLSDir)
+	if err != nil {
+		problems = append(problems, err.Error())
+	}
+	for _, site := range sites {
+		if err := selfcheck.HTTP(ctx, site, "127.0.0.1:80", "127.0.0.1:443", nil); err != nil {
+			problems = append(problems, err.Error())
+		}
+	}
+	addrs, err := ntpAddrs()
+	if err != nil {
+		return append(problems, err.Error())
+	}
+	var roughKey ed25519.PublicKey
+	if sec, err := secrets.Load(install.SecretsPath); err == nil && sec[roughtime.SecretName] != "" {
+		key, err := roughtime.ParseKey(sec[roughtime.SecretName])
+		if err != nil {
+			problems = append(problems, "roughtime: "+err.Error())
+		} else {
+			roughKey = key.Public().(ed25519.PublicKey)
+		}
+	}
+	for _, a := range addrs {
+		if roughKey != nil {
+			rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			_, err := roughtime.Query(rctx, netip.AddrPortFrom(a, roughtime.DefaultPort).String(), roughKey, roughtime.VersionRFC)
+			cancel()
+			if err != nil {
+				problems = append(problems, fmt.Sprintf("roughtime on %s: %v", a, err))
+			}
+		}
+		if _, err := ntpd.Query(ctx, netip.AddrPortFrom(a, ntpd.DefaultPort), 2*time.Second); err != nil {
+			problems = append(problems, fmt.Sprintf("ntp on %s: %v", a, err))
+		}
+		if _, err := stund.Query(ctx, netip.AddrPortFrom(a, stund.DefaultPort), 2*time.Second); err != nil {
+			problems = append(problems, fmt.Sprintf("stun on %s: %v", a, err))
+		}
+		if roughKey != nil {
+			if err := checkNTS(ctx, a); err != nil {
+				problems = append(problems, fmt.Sprintf("nts on %s: %v", a, err))
+			}
+		}
+	}
+	node, err := config.Load(install.NodeConfigPath)
+	if err != nil {
+		return append(problems, err.Error())
+	}
+	if node.HasMesh() {
+		_, meshProblems, err := mesh.Check(ctx, mesh.Exec, mesh.Device, node.GetMesh(), time.Now())
+		if err != nil {
+			problems = append(problems, "mesh: "+err.Error())
+		}
+		for _, p := range meshProblems {
+			problems = append(problems, "mesh: "+p)
+		}
+	}
+	return problems
+}
+
+func checkNTS(ctx context.Context, a netip.Addr) error {
+	resolver := &net.Resolver{PreferGo: true, Dial: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		var d net.Dialer
+		return d.DialContext(ctx, network, "127.0.0.1:53")
+	}}
+	lctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	names, err := resolver.LookupAddr(lctx, a.String())
+	cancel()
+	if err != nil || len(names) == 0 {
+		return nil
+	}
+	host := strings.TrimSuffix(names[0], ".")
+	kctx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	ke, err := nts.Exchange(kctx, netip.AddrPortFrom(a, nts.DefaultKEPort).String(), &tls.Config{ServerName: host})
+	if err != nil {
+		return err
+	}
+	_, err = nts.Query(kctx, netip.AddrPortFrom(a, ntpd.DefaultPort).String(), ke)
+	return err
+}
+
 }
 
 func runAgent(ctx context.Context, logger *slog.Logger) error {
