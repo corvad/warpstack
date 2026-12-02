@@ -30,10 +30,18 @@ type Netd struct {
 	desired  DesiredFunc
 	interval time.Duration
 	logger   *slog.Logger
+	wake     chan struct{}
 }
 
 func New(speaker Speaker, desired DesiredFunc, interval time.Duration, logger *slog.Logger) *Netd {
-	return &Netd{speaker: speaker, desired: desired, interval: interval, logger: logger}
+	return &Netd{speaker: speaker, desired: desired, interval: interval, logger: logger, wake: make(chan struct{}, 1)}
+}
+
+func (n *Netd) Wake() {
+	select {
+	case n.wake <- struct{}{}:
+	default:
+	}
 }
 
 func (n *Netd) Name() string {
@@ -55,6 +63,7 @@ func (n *Netd) Run(ctx context.Context) error {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
+		case <-n.wake:
 		}
 	}
 }

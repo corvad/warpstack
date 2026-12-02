@@ -2,6 +2,7 @@ package sickbay
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -9,44 +10,86 @@ import (
 	"codeberg.org/miekg/dns"
 )
 
-type DNS struct {
-	addr      string
+type CheckFunc func(context.Context) error
+
+type Monitor struct {
+	check     CheckFunc
 	interval  time.Duration
 	threshold int
+	onChange  func()
 	logger    *slog.Logger
 	healthy   atomic.Bool
 }
 
-func NewDNS(addr string, interval time.Duration, threshold int, logger *slog.Logger) *DNS {
-	return &DNS{addr: addr, interval: interval, threshold: threshold, logger: logger}
+type DNS = Monitor
+
+func New(check CheckFunc, interval time.Duration, threshold int, onChange func(), logger *slog.Logger) *Monitor {
+	return &Monitor{
+		check:     check,
+		interval:  interval,
+		threshold: threshold,
+		onChange:  onChange,
+		logger:    logger,
+	}
 }
 
-func (d *DNS) Name() string {
+func NewDNS(addr string, interval time.Duration, threshold int, logger *slog.Logger) *Monitor {
+	return New(func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, time.Second)
+		defer cancel()
+		m := dns.NewMsg(".", dns.TypeSOA)
+		m.RecursionDesired = false
+		if _, err := dns.Exchange(ctx, m, "udp", addr); err != nil {
+			return fmt.Errorf("dns %s: %w", addr, err)
+		}
+		return nil
+	}, interval, threshold, nil, logger)
+}
+
+func (m *Monitor) Name() string {
 	return "sickbay"
 }
 
-func (d *DNS) Init(ctx context.Context) error {
+func (m *Monitor) Init(ctx context.Context) error {
+	if err := m.check(ctx); err == nil {
+		m.healthy.Store(true)
+		m.logger.Info("health check passed")
+	}
 	return nil
 }
 
-func (d *DNS) Healthy() bool {
-	return d.healthy.Load()
+func (m *Monitor) Healthy() bool {
+	return m.healthy.Load()
 }
 
-func (d *DNS) Run(ctx context.Context) error {
-	ticker := time.NewTicker(d.interval)
+func (m *Monitor) Run(ctx context.Context) error {
+	ticker := time.NewTicker(m.interval)
 	defer ticker.Stop()
 	failures := 0
+	warned := false
 	for {
-		if d.probe(ctx) {
+		if err := m.check(ctx); err == nil {
 			failures = 0
-			if !d.healthy.Swap(true) {
-				d.logger.Info("dns is answering", "addr", d.addr)
+			warned = false
+			if !m.healthy.Swap(true) {
+				m.logger.Info("health check passed")
+				if m.onChange != nil {
+					m.onChange()
+				}
 			}
-		} else {
+		} else if ctx.Err() == nil {
 			failures++
-			if failures >= d.threshold && d.healthy.Swap(false) {
-				d.logger.Warn("dns stopped answering", "addr", d.addr, "failures", failures)
+			if failures >= m.threshold {
+				if m.healthy.Swap(false) {
+					warned = true
+					m.logger.Warn("health check failed, withdrawing routes", "failures", failures, "error", err)
+					if m.onChange != nil {
+						m.onChange()
+					}
+				} else if !warned {
+					warned = true
+					m.logger.Warn("health check failing, routes stay withdrawn", "failures", failures, "error", err)
+				}
 			}
 		}
 		select {
@@ -55,13 +98,4 @@ func (d *DNS) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
-}
-
-func (d *DNS) probe(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, time.Second)
-	defer cancel()
-	m := dns.NewMsg(".", dns.TypeSOA)
-	m.RecursionDesired = false
-	_, err := dns.Exchange(ctx, m, "udp", d.addr)
-	return err == nil
 }

@@ -37,6 +37,9 @@ func (m *Manager) Name() string {
 }
 
 func (m *Manager) Init(ctx context.Context) error {
+	if err := m.Sync(ctx); err != nil && ctx.Err() == nil {
+		m.logger.Warn("addrs init sync failed", "error", err)
+	}
 	return nil
 }
 

@@ -57,3 +57,47 @@ func TestDNSHealth(t *testing.T) {
 	<-srvDone
 	waitFor(t, false, d, 10*time.Second)
 }
+
+func TestMonitorInitAndWake(t *testing.T) {
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelError}))
+	failing := false
+	wakes := make(chan struct{}, 8)
+	m := New(func(context.Context) error {
+		if failing {
+			return os.ErrNotExist
+		}
+		return nil
+	}, 40*time.Millisecond, 2, func() {
+		select {
+		case wakes <- struct{}{}:
+		default:
+		}
+	}, logger)
+
+	if err := m.Init(context.Background()); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	if !m.Healthy() {
+		t.Fatal("Init with passing check did not mark healthy")
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	failing = true
+	go m.Run(ctx)
+
+	waitFor(t, false, m, 2*time.Second)
+	select {
+	case <-wakes:
+	case <-time.After(time.Second):
+		t.Fatal("onChange was not called on withdrawal")
+	}
+
+	failing = false
+	waitFor(t, true, m, 2*time.Second)
+	select {
+	case <-wakes:
+	case <-time.After(time.Second):
+		t.Fatal("onChange was not called on recovery")
+	}
+}

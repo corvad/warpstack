@@ -17,7 +17,7 @@ stund         STUN on 3478
 mesh          WireGuard between every node
 gossipd       ships releases and config over the mesh
 drone         containers with containerd and gVisor
-sickbay       health checks (plus selfcheck after a release)
+sickbay       health checks; pulls BGP routes when a local service fails
 ```
 
 ## Running it

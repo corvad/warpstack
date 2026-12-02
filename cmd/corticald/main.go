@@ -655,13 +655,29 @@ func runRelease(ctx context.Context, logger *slog.Logger, args []string) error {
 	return releaseUsage()
 }
 
-func selfcheckOnce(ctx context.Context) []string {
-	var problems []string
-	for _, unit := range install.ServiceUnits() {
-		if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run() != nil {
-			problems = append(problems, unit+" is not active")
+func serviceAddrs(name string) ([]netip.Addr, error) {
+	node, err := config.Load(install.NodeConfigPath)
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Addr
+	for _, svc := range node.GetServices() {
+		if svc.GetName() != name {
+			continue
+		}
+		for _, s := range svc.GetAddresses() {
+			a, err := netip.ParseAddr(s)
+			if err != nil {
+				return nil, fmt.Errorf("service %q address %q: %w", svc.GetName(), s, err)
+			}
+			out = append(out, a)
 		}
 	}
+	return out, nil
+}
+
+func localServiceProblems(ctx context.Context, targets []netip.Addr) []string {
+	var problems []string
 	zones, err := selfcheck.Zones(install.ZoneDir)
 	if err != nil {
 		problems = append(problems, err.Error())
@@ -681,10 +697,6 @@ func selfcheckOnce(ctx context.Context) []string {
 		if err := selfcheck.HTTP(ctx, site, "127.0.0.1:80", "127.0.0.1:443", nil); err != nil {
 			problems = append(problems, err.Error())
 		}
-	}
-	targets, err := ntpAddrs()
-	if err != nil {
-		return append(problems, err.Error())
 	}
 	var roughKey ed25519.PublicKey
 	if sec, err := secrets.Load(install.SecretsPath); err == nil && sec[roughtime.SecretName] != "" {
@@ -716,6 +728,21 @@ func selfcheckOnce(ctx context.Context) []string {
 			}
 		}
 	}
+	return problems
+}
+
+func selfcheckOnce(ctx context.Context) []string {
+	var problems []string
+	for _, unit := range install.ServiceUnits() {
+		if exec.CommandContext(ctx, "systemctl", "is-active", "--quiet", unit).Run() != nil {
+			problems = append(problems, unit+" is not active")
+		}
+	}
+	targets, err := ntpAddrs()
+	if err != nil {
+		return append(problems, err.Error())
+	}
+	problems = append(problems, localServiceProblems(ctx, targets)...)
 	node, err := config.Load(install.NodeConfigPath)
 	if err != nil {
 		return append(problems, err.Error())
@@ -914,11 +941,27 @@ func runAgent(ctx context.Context, logger *slog.Logger) error {
 	}
 	defer speaker.Close()
 
-	health := sickbay.NewDNS("127.0.0.1:53", 2*time.Second, 3, logger)
+	var bgp *netd.Netd
+	health := sickbay.New(func(ctx context.Context) error {
+		probe, cancel := context.WithTimeout(ctx, 10*time.Second)
+		defer cancel()
+		targets, err := serviceAddrs("ntp")
+		if err != nil {
+			return err
+		}
+		if problems := localServiceProblems(probe, targets); len(problems) > 0 {
+			return errors.New(strings.Join(problems, "; "))
+		}
+		return nil
+	}, 5*time.Second, 3, func() {
+		if bgp != nil {
+			bgp.Wake()
+		}
+	}, logger)
 	addresses := addrs.New("lo", func() ([]netip.Addr, []netip.Prefix, error) {
 		return service, managed, nil
 	}, 15*time.Second, logger)
-	bgp := netd.New(speaker, func() (netd.Desired, error) {
+	bgp = netd.New(speaker, func() (netd.Desired, error) {
 		return netd.Plan(node, password, health.Healthy())
 	}, 5*time.Second, logger)
 	tunnels := mesh.New(mesh.Device, install.MeshKeyPath, func() (*warpstackv1.NodeMesh, error) {
