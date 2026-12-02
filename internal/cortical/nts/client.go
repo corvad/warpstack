@@ -21,11 +21,6 @@ type Result struct {
 
 var ErrNAK = errors.New("nts: server answered NTSN, run key exchange again")
 
-func putNTPTime(b []byte, t time.Time) {
-	binary.BigEndian.PutUint32(b, uint32(t.Unix()+ntpEpochOffset))
-	binary.BigEndian.PutUint32(b[4:], uint32(uint64(t.Nanosecond())<<32/1e9))
-}
-
 func ntpTime(b []byte) time.Time {
 	sec := int64(binary.BigEndian.Uint32(b))
 	if sec < 1<<31 {
