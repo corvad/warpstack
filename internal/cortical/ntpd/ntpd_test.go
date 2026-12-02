@@ -323,3 +323,20 @@ func TestServeLimitsFloods(t *testing.T) {
 		t.Error("nothing was rate limited")
 	}
 }
+
+func TestServeSelfCheckNotCountedAsClientTraffic(t *testing.T) {
+	srv, addr := startServer(t, syncedStatus)
+	srv.local = map[netip.Addr]bool{addr.Addr().Unmap(): true}
+	const probes = 2 * ratelimit.DefaultBurst
+	for range probes {
+		if _, err := Query(context.Background(), addr, 2*time.Second); err != nil {
+			t.Fatalf("self Query: %v", err)
+		}
+	}
+	if srv.requests.Load() != 0 || srv.replies.Load() != 0 || srv.limited.Load() != 0 {
+		t.Errorf("self queries leaked into client counters: req=%d rep=%d lim=%d", srv.requests.Load(), srv.replies.Load(), srv.limited.Load())
+	}
+	if got := srv.self.Load(); got != probes {
+		t.Errorf("self replies = %d, want %d", got, probes)
+	}
+}

@@ -37,6 +37,7 @@ type batch struct {
 	in      [batchSize][inSize]byte
 	out     [batchSize][inSize]byte
 	control [batchSize][controlSize]byte
+	self    [batchSize]bool
 }
 
 func newBatch() *batch {
@@ -162,10 +163,11 @@ func (s *Server) serve(ctx context.Context, conn *net.UDPConn) error {
 				received = now
 			}
 			size := min(int(b.recv[i].n), inSize)
-			n := s.handle(b.in[i][:size], src, received, b.out[m][:])
+			n, self := s.handle(b.in[i][:size], src, received, b.out[m][:])
 			if n == 0 {
 				continue
 			}
+			b.self[m] = self
 			b.outIov[m].SetLen(n)
 			sh := &b.send[m].hdr
 			sh.Name = h.Name
@@ -203,7 +205,18 @@ func (s *Server) sendAll(rc syscall.RawConn, b *batch, m int) {
 			sent++
 			continue
 		}
-		s.replies.Add(uint64(n))
+		var selfSent uint64
+		for i := sent; i < sent+n; i++ {
+			if b.self[i] {
+				selfSent++
+			}
+		}
+		if selfSent > 0 {
+			s.self.Add(selfSent)
+		}
+		if ext := uint64(n) - selfSent; ext > 0 {
+			s.replies.Add(ext)
+		}
 		sent += n
 	}
 }

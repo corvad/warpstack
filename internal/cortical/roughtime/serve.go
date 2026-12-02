@@ -122,7 +122,7 @@ func (t tree) path(i int) []byte {
 	return out
 }
 
-func (s *Server) signed(p profile, d *delegation, now time.Time, radius time.Duration, root []byte, nonce []byte) (srep, sig []byte) {
+func (s *Server) signed(p profile, d *delegation, now time.Time, radius time.Duration, root []byte, nonce []byte, countBatch bool) (srep, sig []byte) {
 	mid := p.midpoint(now)
 	m := message{
 		tagROOT: root,
@@ -137,7 +137,9 @@ func (s *Server) signed(p profile, d *delegation, now time.Time, radius time.Dur
 		m[tagVERS] = supportedVERS
 	}
 	srep = m.encode()
-	s.batches.Add(1)
+	if countBatch {
+		s.batches.Add(1)
+	}
 	return srep, ed25519.Sign(d.key, append([]byte(p.response), srep...))
 }
 
@@ -275,11 +277,13 @@ func (s *Server) answerFrom(in [][]byte, self []bool, now time.Time) [][]byte {
 	for _, idx := range groups {
 		p := reqs[idx[0]].profile
 		leaves := make([][]byte, len(idx))
+		external := false
 		for j, i := range idx {
 			leaves[j] = p.leaf(reqs[i].nonce, reqs[i].packet)
+			external = external || !reqs[i].self
 		}
 		t := newTree(p, leaves)
-		srep, sig := s.signed(p, d, now, radius, t.root(), reqs[idx[0]].nonce)
+		srep, sig := s.signed(p, d, now, radius, t.root(), reqs[idx[0]].nonce, external)
 		for j, i := range idx {
 			out[i], _ = s.finish(reqs[i], s.assemble(reqs[i], d, srep, sig, j, t.path(j)))
 		}

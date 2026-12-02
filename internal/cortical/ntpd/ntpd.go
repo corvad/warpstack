@@ -38,11 +38,13 @@ type Server struct {
 	logger  *slog.Logger
 	status  func(time.Time) Status
 	limiter *ratelimit.Limiter
+	local   map[netip.Addr]bool
 	geo     atomic.Pointer[geoip.DB]
 	served  atomic.Uint64
 	tally   *tally
 	nts     func(in, out []byte, src netip.AddrPort) (int, bool)
 
+	self     atomic.Uint64
 	requests atomic.Uint64
 	replies  atomic.Uint64
 	limited  atomic.Uint64
@@ -53,33 +55,40 @@ func NewServer(logger *slog.Logger, status func(time.Time) Status) *Server {
 	return &Server{logger: logger, status: status, limiter: ratelimit.Default(), tally: newTally(time.Now())}
 }
 
-func (s *Server) handle(in []byte, src netip.AddrPort, received time.Time, out []byte) int {
-	s.requests.Add(1)
+func (s *Server) handle(in []byte, src netip.AddrPort, received time.Time, out []byte) (int, bool) {
+	self := s.local[src.Addr().Unmap()]
+	if !self {
+		s.requests.Add(1)
+	}
 	req, ok := parseRequest(in)
 	if !ok || src.Port() == 0 {
-		s.invalid.Add(1)
-		return 0
+		if !self {
+			s.invalid.Add(1)
+		}
+		return 0, false
 	}
-	if !s.limiter.Allow(src.Addr(), received) {
+	if !self && !s.limiter.Allow(src.Addr(), received) {
 		s.limited.Add(1)
-		return 0
+		return 0, false
 	}
 	buildReply(out, req, s.status(received), received, time.Now())
 	n := packetSize
 	if s.nts != nil && len(in) > packetSize {
 		if m, handled := s.nts(in, out, src); handled {
 			if m == 0 {
-				return 0
+				return 0, false
 			}
 			n = m
 		}
 	}
-	if db := s.geo.Load(); db != nil {
-		if info, ok := db.Lookup(src.Addr()); ok {
-			s.tally.add(info, received)
+	if !self {
+		if db := s.geo.Load(); db != nil {
+			if info, ok := db.Lookup(src.Addr()); ok {
+				s.tally.add(info, received)
+			}
 		}
 	}
-	return n
+	return n, self
 }
 
 func (s *Server) serveSimple(ctx context.Context, conn *net.UDPConn) error {
@@ -94,12 +103,16 @@ func (s *Server) serveSimple(ctx context.Context, conn *net.UDPConn) error {
 			}
 			return err
 		}
-		size := s.handle(in[:n], src, received, out)
+		size, self := s.handle(in[:n], src, received, out)
 		if size == 0 {
 			continue
 		}
 		if _, err := conn.WriteToUDPAddrPort(out[:size], src); err == nil {
-			s.replies.Add(1)
+			if self {
+				s.self.Add(1)
+			} else {
+				s.replies.Add(1)
+			}
 		}
 	}
 }
@@ -123,6 +136,7 @@ func (s *Server) Export(reg *metrics.Registry) {
 		return []metrics.Sample{{Value: float64(s.served.Load() + s.replies.Load())}}
 	})
 	counter("warpstack_ntp_rate_limited_total", "NTP requests dropped by the per-client rate limit.", &s.limited)
+	counter("warpstack_ntp_self_replies_total", "NTP replies to this node's own health checks, not counted as requests.", &s.self)
 	counter("warpstack_ntp_invalid_total", "NTP packets dropped as malformed or not client requests.", &s.invalid)
 	gauge := func(name, help string, value func(Status) float64) {
 		reg.Collect(metrics.KindGauge, name, help, nil, func() []metrics.Sample {
@@ -167,6 +181,10 @@ func Run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	}
 	tracker := NewTracker(Chronyc(cfg.Chronyc), logger)
 	srv := NewServer(logger, tracker.Status)
+	srv.local = map[netip.Addr]bool{}
+	for _, a := range cfg.Addrs {
+		srv.local[a.Unmap()] = true
+	}
 	srv.nts = cfg.NTS
 	srv.Export(metrics.Default())
 	var wg sync.WaitGroup
