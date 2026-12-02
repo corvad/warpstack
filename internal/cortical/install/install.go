@@ -38,7 +38,18 @@ const (
 	meshZone       = "warpstack-mesh"
 )
 
-var unitOrder = []string{"warpstack-bgpd.service", "warpstack-dnsd.service", "warpstack-httpd.service", "warpstack-ntpd.service", "warpstack-stund.service", "warpstack-gossip.service", "warpstack-apply.path", "warpstack-certs.path", "warpstack-certs.timer", "corticald.service"}
+var unitOrder = []string{
+	"warpstack-bgpd.service",
+	"warpstack-dnsd.service",
+	"warpstack-httpd.service",
+	"warpstack-ntpd.service",
+	"warpstack-stund.service",
+	"warpstack-gossip.service",
+	"warpstack-apply.path",
+	"warpstack-certs.path",
+	"warpstack-certs.timer",
+	"corticald.service",
+}
 
 var units = map[string]string{
 	"warpstack-bgpd.service": `[Unit]
