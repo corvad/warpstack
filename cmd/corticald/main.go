@@ -754,6 +754,125 @@ func checkNTS(ctx context.Context, a netip.Addr) error {
 	return err
 }
 
+func runSelfcheck(ctx context.Context, args []string) error {
+	fs := flag.NewFlagSet("selfcheck", flag.ContinueOnError)
+	wait := fs.Duration("wait", 0, "keep checking for this long before failing")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(*wait)
+	for {
+		problems := selfcheckOnce(ctx)
+		if len(problems) == 0 {
+			fmt.Println("selfcheck ok")
+			return nil
+		}
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("selfcheck failed: %s", strings.Join(problems, "; "))
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func meshUsage() error {
+	return errors.New("usage: corticald mesh <key|status|check> [--wait duration] [--peers n]")
+}
+
+func formatBytes(n uint64) string {
+	const units = "KMGT"
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	value, unit := float64(n)/1024, 0
+	for value >= 1024 && unit < len(units)-1 {
+		value /= 1024
+		unit++
+	}
+	return fmt.Sprintf("%.1f %ciB", value, units[unit])
+}
+
+func runMesh(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return meshUsage()
+	}
+	if args[0] == "key" {
+		_, public, err := mesh.ReadKey(install.MeshKeyPath)
+		if err != nil {
+			return err
+		}
+		fmt.Println(public)
+		return nil
+	}
+	fs := flag.NewFlagSet("mesh "+args[0], flag.ContinueOnError)
+	wait := fs.Duration("wait", 0, "keep checking for this long before failing")
+	peers := fs.Int("peers", -1, "fail unless exactly this many peers are configured")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	load := func() (*warpstackv1.NodeMesh, error) {
+		node, err := config.Load(install.NodeConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		if !node.HasMesh() {
+			return nil, errors.New("the mesh is not configured on this node")
+		}
+		return node.GetMesh(), nil
+	}
+	switch args[0] {
+	case "status":
+		m, err := load()
+		if err != nil {
+			return err
+		}
+		status, err := mesh.Status(ctx, mesh.Exec, mesh.Device, m)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s  %s  port %d  %d peers\n", mesh.Device, m.GetAddress(), m.GetPort(), len(m.GetPeers()))
+		now := time.Now()
+		for _, p := range status {
+			shake := "never"
+			if !p.Handshake.IsZero() {
+				shake = now.Sub(p.Handshake).Round(time.Second).String() + " ago"
+			}
+			fmt.Printf("%-6s %-39s %-22s handshake %-12s rx %-10s tx %s\n", p.Name, p.Address, p.Endpoint, shake, formatBytes(p.Received), formatBytes(p.Sent))
+		}
+		return nil
+	case "check":
+		deadline := time.Now().Add(*wait)
+		for {
+			var problems []string
+			m, err := load()
+			if err == nil {
+				if *peers >= 0 && len(m.GetPeers()) != *peers {
+					problems = []string{fmt.Sprintf("node config has %d peers, want %d", len(m.GetPeers()), *peers)}
+				} else {
+					_, problems, err = mesh.Check(ctx, mesh.Exec, mesh.Device, m, time.Now())
+				}
+			}
+			if err == nil && len(problems) == 0 {
+				fmt.Printf("mesh ok: %d peers reachable from %s\n", len(m.GetPeers()), m.GetAddress())
+				return nil
+			}
+			if !time.Now().Before(deadline) {
+				if err != nil {
+					return err
+				}
+				return fmt.Errorf("mesh check failed: %s", strings.Join(problems, "; "))
+			}
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(3 * time.Second):
+			}
+		}
+	}
+	return meshUsage()
 }
 
 func runAgent(ctx context.Context, logger *slog.Logger) error {
@@ -802,6 +921,16 @@ func runAgent(ctx context.Context, logger *slog.Logger) error {
 	bgp := netd.New(speaker, func() (netd.Desired, error) {
 		return netd.Plan(node, password, health.Healthy())
 	}, 5*time.Second, logger)
+	tunnels := mesh.New(mesh.Device, install.MeshKeyPath, func() (*warpstackv1.NodeMesh, error) {
+		current, err := config.Load(install.NodeConfigPath)
+		if err != nil {
+			return nil, err
+		}
+		if !current.HasMesh() {
+			return nil, nil
+		}
+		return current.GetMesh(), nil
+	}, 15*time.Second, logger)
 
 	opts := supervisor.Options{
 		MinBackoff:        time.Second,
@@ -811,8 +940,12 @@ func runAgent(ctx context.Context, logger *slog.Logger) error {
 	}
 	s, err := supervisor.New([]supervisor.Spec{
 		{Subsystem: addresses, Options: opts},
+		{Subsystem: conntrack.New([]uint16{53, 123, roughtime.DefaultPort, roughtime.RFCPort, stund.DefaultPort}, 15*time.Second, logger), Options: opts},
 		{Subsystem: health, Options: opts},
 		{Subsystem: bgp, Options: opts},
+		{Subsystem: tunnels, Options: opts},
+		{Subsystem: drone.New(desiredWorkloads, 15*time.Second, logger), Options: opts},
+		{Subsystem: newExporter(logger, speaker, health.Healthy), Options: opts},
 	})
 	if err != nil {
 		return err
