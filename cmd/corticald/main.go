@@ -123,22 +123,22 @@ func runJoin(ctx context.Context, args []string) error {
 }
 
 func runNTPCheck(ctx context.Context, args []string) error {
-	var addrs []netip.Addr
+	var targets []netip.Addr
 	for _, s := range args {
 		a, err := netip.ParseAddr(s)
 		if err != nil {
 			return fmt.Errorf("address %q: %w", s, err)
 		}
-		addrs = append(addrs, a)
+		targets = append(targets, a)
 	}
-	if len(addrs) == 0 {
+	if len(targets) == 0 {
 		var err error
-		if addrs, err = ntpAddrs(); err != nil {
+		if targets, err = ntpAddrs(); err != nil {
 			return err
 		}
 	}
 	var failed []error
-	for _, a := range addrs {
+	for _, a := range targets {
 		var r ntpd.Reply
 		var err error
 		for range 3 {
@@ -682,7 +682,7 @@ func selfcheckOnce(ctx context.Context) []string {
 			problems = append(problems, err.Error())
 		}
 	}
-	addrs, err := ntpAddrs()
+	targets, err := ntpAddrs()
 	if err != nil {
 		return append(problems, err.Error())
 	}
@@ -695,7 +695,7 @@ func selfcheckOnce(ctx context.Context) []string {
 			roughKey = key.Public().(ed25519.PublicKey)
 		}
 	}
-	for _, a := range addrs {
+	for _, a := range targets {
 		if roughKey != nil {
 			rctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 			_, err := roughtime.Query(rctx, netip.AddrPortFrom(a, roughtime.DefaultPort).String(), roughKey, roughtime.VersionRFC)
