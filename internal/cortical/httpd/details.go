@@ -71,6 +71,15 @@ var detailScalars = slices.Concat(
 	[]detailQuery{
 		{"stun", "served_total", `sum(warpstack_stun_served_total)`},
 	},
+	[]detailQuery{
+		{"bgp", "announcing_sites", `sum(warpstack_bgp_announcing)`},
+		{"bgp", "sessions_up", `sum(warpstack_bgp_session_up)`},
+		{"bgp", "sessions_total", `count(warpstack_bgp_session_up)`},
+		{"bgp", "ipv4_sessions_up", `sum(warpstack_bgp_session_up{peer!~".*:.*"})`},
+		{"bgp", "ipv6_sessions_up", `sum(warpstack_bgp_session_up{peer=~".*:.*"})`},
+		{"bgp", "flaps_24h", `sum(changes(warpstack_bgp_session_up[24h]))`},
+		{"bgp", "oldest_session", `min(warpstack_bgp_session_established_timestamp_seconds > 0)`},
+	},
 )
 
 var detailSites = []detailQuery{
@@ -82,13 +91,37 @@ var detailSites = []detailQuery{
 	{"", "dispersion", `max by (node) (warpstack_ntp_root_dispersion_seconds)`},
 	{"", "stratum", `max by (node) (warpstack_ntp_stratum)`},
 	{"", "synced", `max by (node) (warpstack_ntp_synced)`},
+	{"", "bgp_announcing", `max by (node) (warpstack_bgp_announcing)`},
+	{"", "bgp_sessions_up", `sum by (node) (warpstack_bgp_session_up)`},
+	{"", "bgp_sessions", `count by (node) (warpstack_bgp_session_up)`},
 }
 
-const qVersions = `sum by (version) (increase(warpstack_roughtime_replies_by_version_total[30d]))`
+const (
+	qVersions          = `sum by (version) (increase(warpstack_roughtime_replies_by_version_total[30d]))`
+	qLiveCountries     = `sum by (country) (warpstack_ntp_country_requests_per_second)`
+	qLiveNodeCountries = `topk by (node) (10, sum by (node, country) (warpstack_ntp_country_requests_per_second))`
+	qLiveNodeCounted   = `sum by (node) (warpstack_ntp_country_requests_per_second)`
+)
 
 type detailVersion struct {
 	Version string  `json:"version"`
 	Replies float64 `json:"replies"`
+}
+
+type flowRate struct {
+	Code string  `json:"code"`
+	QPS  float64 `json:"qps"`
+}
+
+type flowNode struct {
+	QPS       float64    `json:"qps"`
+	Countries []flowRate `json:"countries"`
+}
+
+type liveFlow struct {
+	QPS       float64              `json:"qps"`
+	Countries []flowRate           `json:"countries"`
+	Nodes     map[string]*flowNode `json:"nodes"`
 }
 
 type detailBody struct {
@@ -96,6 +129,7 @@ type detailBody struct {
 	Services  map[string]map[string]*float64 `json:"services"`
 	Versions  []detailVersion                `json:"roughtime_versions"`
 	Sites     map[string]map[string]float64  `json:"sites"`
+	Flow      *liveFlow                      `json:"flow,omitempty"`
 	Uncounted []string                       `json:"unavailable,omitempty"`
 }
 
@@ -107,10 +141,41 @@ type detailCache struct {
 	refreshing bool
 }
 
+func buildLiveFlow(countries, nodeCountries, nodeCounted []promSample) *liveFlow {
+	f := &liveFlow{Countries: []flowRate{}, Nodes: map[string]*flowNode{}}
+	for _, r := range countries {
+		if v, ok := sampleValue(r.Value[1]); ok && v > 0 && len(r.Metric["country"]) == 2 {
+			f.Countries = append(f.Countries, flowRate{Code: r.Metric["country"], QPS: v})
+			f.QPS += v
+		}
+	}
+	if f.QPS <= 0 {
+		return nil
+	}
+	slices.SortFunc(f.Countries, func(a, b flowRate) int { return cmp.Compare(b.QPS, a.QPS) })
+	f.Countries = f.Countries[:min(len(f.Countries), 20)]
+	for _, r := range nodeCounted {
+		if v, ok := sampleValue(r.Value[1]); ok && v > 0 && r.Metric["node"] != "" {
+			f.Nodes[r.Metric["node"]] = &flowNode{QPS: v, Countries: []flowRate{}}
+		}
+	}
+	for _, r := range nodeCountries {
+		n := f.Nodes[r.Metric["node"]]
+		if v, ok := sampleValue(r.Value[1]); ok && v > 0 && n != nil && len(r.Metric["country"]) == 2 {
+			n.Countries = append(n.Countries, flowRate{Code: r.Metric["country"], QPS: v})
+		}
+	}
+	for _, n := range f.Nodes {
+		slices.SortFunc(n.Countries, func(a, b flowRate) int { return cmp.Compare(b.QPS, a.QPS) })
+	}
+	return f
+}
+
 func (s *statsSource) collectDetail(ctx context.Context) ([]byte, error) {
 	now := s.now()
 	at := strconv.FormatInt(now.Unix(), 10)
-	queries := []string{qVersions}
+	queries := []string{qVersions, qLiveCountries, qLiveNodeCountries, qLiveNodeCounted}
+	const fixed = 4
 	for _, q := range detailScalars {
 		queries = append(queries, q.query)
 	}
@@ -135,19 +200,22 @@ func (s *statsSource) collectDetail(ctx context.Context) ([]byte, error) {
 		}
 	}
 	slices.SortFunc(body.Versions, func(a, b detailVersion) int { return cmp.Compare(b.Replies, a.Replies) })
+	if errs[1] == nil && errs[2] == nil && errs[3] == nil {
+		body.Flow = buildLiveFlow(results[1], results[2], results[3])
+	}
 	for i, q := range detailScalars {
 		m := body.Services[q.service]
 		if m == nil {
 			m = map[string]*float64{}
 			body.Services[q.service] = m
 		}
-		if v, ok := scalar(results[1+i]); ok {
+		if v, ok := scalar(results[fixed+i]); ok {
 			m[q.key] = &v
 		} else {
 			m[q.key] = nil
 		}
 	}
-	base := 1 + len(detailScalars)
+	base := fixed + len(detailScalars)
 	for i, q := range detailSites {
 		for _, r := range results[base+i] {
 			node := r.Metric[detailSeries]

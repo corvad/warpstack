@@ -77,6 +77,18 @@ func fakeStore(t *testing.T, fail *atomic.Bool, calls *atomic.Int32) (string, fu
 			vector(w, `[{"metric":{},"value":[1796090030,"1796080000"]}]`)
 		case qSince:
 			vector(w, `[{"metric":{},"value":[1796090030,"1796000000"]}]`)
+		case qLiveCountries:
+			vector(w, `[{"metric":{"country":"KR"},"value":[1796090030,"1500"]},{"metric":{"country":"MX"},"value":[1796090030,"3500"]}]`)
+		case qLiveNodeCountries:
+			vector(w, `[{"metric":{"node":"icn","country":"KR"},"value":[1796090030,"1500"]},{"metric":{"node":"mex","country":"MX"},"value":[1796090030,"3500"]}]`)
+		case qLiveNodeCounted:
+			vector(w, `[{"metric":{"node":"icn"},"value":[1796090030,"1500"]},{"metric":{"node":"mex"},"value":[1796090030,"3500"]}]`)
+		case `sum(warpstack_bgp_announcing)`:
+			vector(w, `[{"metric":{},"value":[1796090030,"18"]}]`)
+		case `sum(warpstack_bgp_session_up)`:
+			vector(w, `[{"metric":{},"value":[1796090030,"36"]}]`)
+		case `max by (node) (warpstack_bgp_announcing)`:
+			vector(w, `[{"metric":{"node":"tyo"},"value":[1796090030,"1"]}]`)
 		default:
 			w.Write([]byte(`{"status":"error","error":"unknown query"}`))
 		}
@@ -168,6 +180,12 @@ func TestStats(t *testing.T) {
 	}
 	if v := detail.Services["ntp"]["average_per_second_24h"]; v == nil || *v != 7357.5 || detail.Sites["tyo"]["ntp_average"] != 1900 {
 		t.Errorf("24h averages %v %v", v, detail.Sites["tyo"]["ntp_average"])
+	}
+	if v := detail.Services["bgp"]["announcing_sites"]; v == nil || *v != 18 || detail.Sites["tyo"]["bgp_announcing"] != 1 {
+		t.Errorf("bgp detail %v %v", v, detail.Sites["tyo"]["bgp_announcing"])
+	}
+	if detail.Flow == nil || detail.Flow.QPS != 5000 || len(detail.Flow.Countries) != 2 || detail.Flow.Countries[0].Code != "MX" || detail.Flow.Nodes["icn"] == nil || detail.Flow.Nodes["icn"].QPS != 1500 {
+		t.Errorf("live flow %+v", detail.Flow)
 	}
 	if served := detail.Services["ntp"]["served_total"]; served == nil || *served != 1234567890 {
 		t.Errorf("served %v", served)

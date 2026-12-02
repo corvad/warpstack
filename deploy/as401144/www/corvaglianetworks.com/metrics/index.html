@@ -7,7 +7,7 @@
 <title>Metrics · Corvaglia Networks</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ffffff'/%3E%3Cpath d='M28 19 L17 15 L7 32 L17 49 L28 45 M37 49 V15 L57 49 V15' fill='none' stroke='%23222222' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="preload" href="/fonts/google-sans.woff2" as="font" type="font/woff2" crossorigin>
-<meta name="description" content="Live metrics for NTP, Roughtime and STUN on AS401144">
+<meta name="description" content="Live metrics for BGP, NTP, NTS, Roughtime and STUN on AS401144">
 <style>
 @font-face {
     font-family: "Google Sans";
@@ -166,37 +166,37 @@ td.n {
         display: none;
     }
 }
-#flow {
+.flow {
     display: block;
     width: 100%;
     height: auto;
     margin-top: 0.5rem;
     font-size: 12px;
 }
-#flow .band {
+.flow .band {
     fill: none;
     stroke: #222;
     stroke-opacity: 0.18;
     transition: stroke-opacity 0.15s;
 }
-#flow.focus .band {
+.flow.focus .band {
     stroke-opacity: 0.05;
 }
-#flow.focus .band.on {
+.flow.focus .band.on {
     stroke-opacity: 0.55;
 }
-#flow .bar {
+.flow .bar {
     fill: #222;
 }
-#flow text {
+.flow text {
     fill: #222;
 }
-#flow .pct {
+.flow .pct {
     fill: #555;
     font-family: "Google Sans Code", monospace;
     font-size: 11px;
 }
-#flow g.side {
+.flow g.side {
     cursor: default;
 }
 .nets td {
@@ -295,14 +295,23 @@ td.n {
     <p class="sub">stun.corvaglianetworks.com, UDP 3478</p>
     <table class="kv"><tbody id="stun"></tbody></table>
 
+    <h2>BGP</h2>
+    <p class="sub">AS401144 · 23.165.68.0/24, 2602:81e:e000::/48, 2602:81e:e001::/48</p>
+    <table class="kv"><tbody id="bgp"></tbody></table>
+
     <h2>Sites</h2>
     <table>
-        <thead><tr><th>Site</th><th>NTP</th><th>NTP, 24h avg</th><th>Roughtime</th><th>STUN</th><th>Offset</th><th>Stratum</th></tr></thead>
+        <thead><tr><th>Site</th><th>NTP</th><th>NTP, 24h avg</th><th>Roughtime</th><th>STUN</th><th>Offset</th><th>Stratum</th><th>BGP</th></tr></thead>
         <tbody id="sites"></tbody>
     </table>
 
-    <h2>Request Flow</h2>
-    <svg id="flow" viewBox="0 0 768 420" role="img" aria-label="Requests by country and the site that answered them"></svg>
+    <h2>Live Request Flow</h2>
+    <p class="sub">Requests per second now, by country and answering site</p>
+    <svg id="live-flow" class="flow" viewBox="0 0 768 420" role="img" aria-label="Live requests per second by country and the site answering them"></svg>
+
+    <h2>Request Flow, 30 days</h2>
+    <p class="sub">Share of requests over the retention window</p>
+    <svg id="flow" class="flow" viewBox="0 0 768 420" role="img" aria-label="Requests by country and the site that answered them"></svg>
 
     <h2>Networks</h2>
     <table class="nets">
@@ -393,6 +402,15 @@ const ROWS = {
         ["Rate-limited, 24 hours", "rate_limited_24h", count],
         ["Malformed, 24 hours", "invalid_24h", count],
         ["Sites with traffic", "sites", count]
+    ],
+    bgp: [
+        ["Sites announcing", "announcing_sites", count],
+        ["Sessions up", "sessions_up", count],
+        ["Sessions configured", "sessions_total", count],
+        ["IPv4 sessions up", "ipv4_sessions_up", count],
+        ["IPv6 sessions up", "ipv6_sessions_up", count],
+        ["Session changes, 24 hours", "flaps_24h", count],
+        ["Oldest session since", "oldest_session", when]
     ]
 };
 
@@ -432,6 +450,15 @@ function render(d) {
     const total = versions.reduce((s, v) => s + v.replies, 0);
     $("versions").replaceChildren(...(versions.length ? versions.map((v) => row(cell(v.version), cell(count(v.replies), "n"), cell(total > 0 ? pct.format(v.replies / total) : "–", "n"))) : [row(cell("none yet"), cell(""), cell(""))]));
     const sites = Object.entries(d.sites || {}).sort((a, b) => (b[1].ntp || 0) - (a[1].ntp || 0));
+    const siteBGP = (s) => {
+        if (s.bgp_announcing === 0) {
+            return "withdrawn";
+        }
+        if (num(s.bgp_sessions_up) && num(s.bgp_sessions) && s.bgp_sessions > 0) {
+            return Math.round(s.bgp_sessions_up) + "/" + Math.round(s.bgp_sessions);
+        }
+        return num(s.bgp_announcing) ? "up" : "–";
+    };
     $("sites").replaceChildren(...sites.map(([node, s]) => row(
         cell(node + " " + (SITES[node] || "")),
         cell(num(s.ntp) ? rate(s.ntp) : "–", "n"),
@@ -439,8 +466,12 @@ function render(d) {
         cell(num(s.roughtime) ? rate(s.roughtime) : "–", "n"),
         cell(num(s.stun) ? rate(s.stun) : "–", "n"),
         cell(num(s.offset) ? ms(s.offset) : "–", "n"),
-        cell(s.synced === 0 ? "unsynced" : num(s.stratum) ? String(s.stratum) : "–", "n")
+        cell(s.synced === 0 ? "unsynced" : num(s.stratum) ? String(s.stratum) : "–", "n"),
+        cell(siteBGP(s), "n")
     )));
+    if (d.flow) {
+        drawLiveFlow(d.flow);
+    }
     $("age").textContent = "Updated " + new Date(d.updated * 1000).toLocaleTimeString();
     const loader = $("loader");
     if (loader) {
@@ -488,29 +519,26 @@ const svg = (tag, attrs, text) => {
     return el;
 };
 
-function drawFlow(period) {
-    const box = $("flow");
-    const nodes = period.nodes || {};
-    const sites = Object.entries(nodes).filter(([, n]) => n.share > 0.002).sort((a, b) => b[1].share - a[1].share);
-    const top = (period.countries || []).slice(0, 9).map((c) => c.code);
+function drawSankey(box, top, sitePairs, formatValue, formatTip) {
     const flows = new Map();
     const add = (c, s, v) => {
-        const k = c + "|" + s;
-        flows.set(k, (flows.get(k) || 0) + v);
-    };
-    for (const [site, n] of sites) {
-        let rest = n.share;
-        for (const c of n.countries || []) {
-            const v = n.share * c.share;
-            rest -= v;
-            add(top.includes(c.code) ? c.code : "other", site, v);
+        if (v > 0) {
+            const k = c + "|" + s;
+            flows.set(k, (flows.get(k) || 0) + v);
         }
-        if (rest > 0) {
+    };
+    for (const [site, totalVal, countries] of sitePairs) {
+        let rest = totalVal;
+        for (const [code, val] of countries) {
+            rest -= val;
+            add(top.includes(code) ? code : "other", site, val);
+        }
+        if (rest > totalVal * 1e-6) {
             add("other", site, rest);
         }
     }
     const left = [...top, "other"].map((c) => ({ id: c, v: 0 }));
-    const right = sites.map(([s]) => ({ id: s, v: 0 }));
+    const right = sitePairs.map(([s]) => ({ id: s, v: 0 }));
     const L = Object.fromEntries(left.map((x) => [x.id, x]));
     const R = Object.fromEntries(right.map((x) => [x.id, x]));
     for (const [k, v] of flows) {
@@ -524,7 +552,7 @@ function drawFlow(period) {
         box.replaceChildren(svg("text", { x: 0, y: 20 }, "no data yet"));
         return;
     }
-    const H = 420, gap = 4, x0 = 150, x1 = 618, w = 8;
+    const H = 420, gap = 4, x0 = 162, x1 = 606, w = 8;
     const place = (col) => {
         const shown = col.filter((x) => x.v > 0);
         const room = H - gap * (shown.length - 1);
@@ -562,7 +590,7 @@ function drawFlow(period) {
         const p = svg("path", { class: "band", d: `M${x0 + w},${ya} C${mx},${ya} ${mx},${yb} ${x1},${yb}`, "stroke-width": Math.max(0.6, (t1 + t2) / 2) });
         p.dataset.c = c;
         p.dataset.s = s;
-        p.appendChild(svg("title", {}, `${c === "other" ? "Other countries" : country(c)} → ${s} ${SITES[s] || ""}: ${pct.format(v / total)}`));
+        p.appendChild(svg("title", {}, `${c === "other" ? "Other countries" : country(c)} → ${s} ${SITES[s] || ""}: ${formatTip(v, total)}`));
         bands.push(p);
     }
     out.push(...bands);
@@ -576,8 +604,8 @@ function drawFlow(period) {
         const g = svg("g", { class: "side" });
         g.append(
             svg("rect", { class: "bar", x: x0, y: x.y, width: w, height: x.h }),
-            svg("text", { x: x0 - 52, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, x.id === "other" ? "Other" : country(x.id)),
-            svg("text", { class: "pct", x: x0 - 8, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, pct.format(x.v / total))
+            svg("text", { x: x0 - 64, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, x.id === "other" ? "Other" : country(x.id)),
+            svg("text", { class: "pct", x: x0 - 8, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, formatValue(x.v, total))
         );
         g.addEventListener("pointerenter", () => focus("c", x.id));
         g.addEventListener("pointerleave", () => focus());
@@ -588,13 +616,46 @@ function drawFlow(period) {
         g.append(
             svg("rect", { class: "bar", x: x1, y: x.y, width: w, height: x.h }),
             svg("text", { x: x1 + w + 8, y: x.y + x.h / 2 + 4 }, x.id + " " + (SITES[x.id] || "")),
-            svg("text", { class: "pct", x: 768, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, pct.format(x.v / total))
+            svg("text", { class: "pct", x: 768, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, formatValue(x.v, total))
         );
         g.addEventListener("pointerenter", () => focus("s", x.id));
         g.addEventListener("pointerleave", () => focus());
         out.push(g);
     }
     box.replaceChildren(...out);
+}
+
+function drawLiveFlow(flow) {
+    const nodes = flow.nodes || {};
+    const totalQPS = Object.values(nodes).reduce((a, n) => a + (n.qps || 0), 0) || flow.qps || 0;
+    const sites = Object.entries(nodes)
+        .filter(([, n]) => n.qps > totalQPS * 0.002)
+        .sort((a, b) => b[1].qps - a[1].qps)
+        .map(([s, n]) => [s, n.qps, (n.countries || []).map((c) => [c.code, c.qps])]);
+    const top = (flow.countries || []).slice(0, 9).map((c) => c.code);
+    drawSankey(
+        $("live-flow"),
+        top,
+        sites,
+        (v) => rate(v),
+        (v, total) => `${rate(v)} (${pct.format(v / total)})`
+    );
+}
+
+function drawFlow(period) {
+    const nodes = period.nodes || {};
+    const sites = Object.entries(nodes)
+        .filter(([, n]) => n.share > 0.002)
+        .sort((a, b) => b[1].share - a[1].share)
+        .map(([s, n]) => [s, n.share, (n.countries || []).map((c) => [c.code, n.share * c.share])]);
+    const top = (period.countries || []).slice(0, 9).map((c) => c.code);
+    drawSankey(
+        $("flow"),
+        top,
+        sites,
+        (v, total) => pct.format(v / total),
+        (v, total) => pct.format(v / total)
+    );
 }
 
 function drawNets(period) {
