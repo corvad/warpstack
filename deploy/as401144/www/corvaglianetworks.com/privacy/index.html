@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en" translate="no">
+<head>
+<meta charset="utf-8">
+<meta name="google" content="notranslate">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · Corvaglia Networks</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%23ffffff'/%3E%3Cpath d='M28 19 L17 15 L7 32 L17 49 L28 45 M37 49 V15 L57 49 V15' fill='none' stroke='%23222222' stroke-width='5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+<link rel="preload" href="/fonts/google-sans.woff2" as="font" type="font/woff2" crossorigin>
+<meta name="description" content="Privacy policy for Corvaglia Networks">
+<style>
+@font-face {
+    font-family: "Google Sans";
+    src: url("/fonts/google-sans.woff2") format("woff2");
+    font-weight: 400 700;
+    font-style: normal;
+    font-display: swap;
+    unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2190-2199, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+    font-family: "Google Sans Code";
+    src: url("/fonts/google-sans-code.woff2") format("woff2");
+    font-weight: 400;
+    font-style: normal;
+    font-display: swap;
+}
+* {
+    box-sizing: border-box;
+}
+html {
+    background: #ffffff;
+}
+body {
+    margin: 0;
+    padding: 0 2rem;
+    color: #222;
+    font-family: "Google Sans", sans-serif;
+    line-height: 1.5;
+}
+main {
+    max-width: 768px;
+    margin: 0 auto;
+}
+code,
+pre,
+.big,
+.result {
+    font-family: "Google Sans Code", monospace;
+}
+a {
+    color: #222;
+    text-decoration: underline;
+}
+.big {
+    margin: 0 0 6px;
+    font-size: clamp(1.15rem, 4.4vw, 2.1rem);
+    font-weight: 500;
+    color: #222222;
+    overflow-wrap: break-word;
+}
+h2 {
+    margin: 40px 0 10px;
+    font-size: 13px;
+    font-weight: 400;
+    color: #555555;
+}
+pre {
+    margin: 0;
+    padding: 14px 16px;
+    border: 1px solid #dddddd;
+    border-radius: 6px;
+    background: #f6f6f6;
+    color: #222222;
+    font-size: 13px;
+    line-height: 1.55;
+    overflow-x: auto;
+}
+.copy {
+    position: relative;
+}
+.copy button {
+    position: absolute;
+    top: 8px;
+    right: 8px;
+    padding: 2px 8px;
+    border: 1px solid #dddddd;
+    border-radius: 4px;
+    background: #ffffff;
+    color: #555555;
+    font: 12px "Google Sans Code", monospace;
+    cursor: pointer;
+}
+.copy button:hover {
+    color: #222222;
+}
+dt,
+.test {
+    margin: 28px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 18px;
+}
+.test button {
+    padding: 8px 16px;
+    border: 1px solid #999999;
+    border-radius: 6px;
+    background: #f6f6f6;
+    color: #222222;
+    font: inherit;
+    cursor: pointer;
+}
+.test button:hover {
+    border-color: #222222;
+}
+.test button:disabled {
+    color: #777777;
+    border-color: #dddddd;
+    cursor: default;
+}
+.result {
+    color: #222222;
+}
+.result .meta {
+    color: #555555;
+}
+footer {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    gap: 0 1rem;
+    border-top: 1px solid #222;
+    margin-top: 2rem;
+    padding: 0.5rem 0;
+}
+header {
+    border-bottom: 1px solid #222;
+    margin-bottom: 1rem;
+}
+header h1 {
+    margin: 0.67em 0;
+}
+nav ul {
+    list-style: none;
+    padding: 0;
+    display: flex;
+    gap: 1rem;
+}
+.brand {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    margin: 1.5rem 0 0.5rem;
+}
+.brand h1 {
+    margin: 0;
+}
+.logo {
+    display: block;
+    width: 72px;
+    height: auto;
+    flex: none;
+    overflow: visible;
+}
+.link {
+    fill: none;
+    stroke: #222;
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+.node {
+    fill: #fff;
+    stroke: #222;
+    stroke-width: 3;
+}
+.pkt {
+    fill: #222;
+}
+@media (prefers-reduced-motion: reduce) {
+    .pkt {
+        display: none;
+    }
+}
+main p {
+    max-width: 640px;
+}
+</style>
+</head>
+<body>
+<main>
+    <header>
+        <div class="brand">
+            <svg class="logo" viewBox="0 0 220 120" role="img" aria-label="CN drawn as a network of nodes and links">
+                <path id="c" class="link" d="M88 22 L40 10 L14 60 L40 110 L88 98"/>
+                <path id="n" class="link" d="M126 110 L126 10 L196 110 L196 10"/>
+                <circle class="pkt" r="4"><animateMotion dur="3s" repeatCount="indefinite"><mpath href="#c"/></animateMotion></circle>
+                <circle class="pkt" r="4"><animateMotion dur="3s" begin="-1.5s" repeatCount="indefinite"><mpath href="#n"/></animateMotion></circle>
+                <circle class="node" cx="88" cy="22" r="6"/>
+                <circle class="node" cx="40" cy="10" r="6"/>
+                <circle class="node" cx="14" cy="60" r="6"/>
+                <circle class="node" cx="40" cy="110" r="6"/>
+                <circle class="node" cx="88" cy="98" r="6"/>
+                <circle class="node" cx="126" cy="110" r="6"/>
+                <circle class="node" cx="126" cy="10" r="6"/>
+                <circle class="node" cx="196" cy="110" r="6"/>
+                <circle class="node" cx="196" cy="10" r="6"/>
+            </svg>
+            <h1>Corvaglia Networks</h1>
+        </div>
+        <nav><ul><li><a href="https://corvaglianetworks.com/">Home</a></li><li><a href="https://time.corvaglianetworks.com/">Time</a></li><li><a href="https://stun.corvaglianetworks.com/">STUN</a></li><li><a href="https://corvaglianetworks.com/metrics/">Metrics</a></li></ul></nav>
+    </header>
+
+    <p class="big">Privacy</p>
+
+    <h2>Who</h2>
+    <p>Corvaglia Networks LLC, AS401144. Contact <a href="mailto:contact@corvaglianetworksllc.com">contact@corvaglianetworksllc.com</a>.</p>
+
+    <h2>Time and STUN</h2>
+    <p>NTP, Roughtime and STUN requests carry your IP address. It is used to send the reply and, for a few seconds in memory, to rate-limit floods. It is never written to disk or logged.</p>
+
+    <h2>Statistics</h2>
+    <p>Each site counts requests. The country and network of each NTP request are looked up with <a href="https://ipinfo.io/lite">IPinfo</a> and only the totals are kept. These totals are stored for about a month and shown on the <a href="https://corvaglianetworks.com/metrics/">metrics</a> page. Lifetime counts of replies are kept without any addresses.</p>
+
+    <h2>Websites</h2>
+    <p>No cookies, no analytics, no access logs and no third-party requests. Fonts are served from these servers.</p>
+
+    <h2>Changes</h2>
+    <p>Updated December 1, 2026. Changes will be posted here.</p>
+
+    <footer>
+        <span>Operated by <a href="https://corvaglianetworks.com/">Corvaglia Networks</a>, AS401144</span>
+        <span><a href="https://corvaglianetworks.com/privacy/">No Client Logs Kept</a></span>
+    </footer>
+</main>
+</body>
+</html>
