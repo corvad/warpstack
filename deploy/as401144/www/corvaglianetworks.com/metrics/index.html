@@ -468,3 +468,174 @@ async function load() {
 load();
 setInterval(load, 15000);
 
+const regionName = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames(["en"], { type: "region" }) : null;
+const country = (c) => {
+    try {
+        return (regionName && regionName.of(c)) || c;
+    } catch {
+        return c;
+    }
+};
+const NS = "http://www.w3.org/2000/svg";
+const svg = (tag, attrs, text) => {
+    const el = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+        el.setAttribute(k, v);
+    }
+    if (text !== undefined) {
+        el.textContent = text;
+    }
+    return el;
+};
+
+function drawFlow(period) {
+    const box = $("flow");
+    const nodes = period.nodes || {};
+    const sites = Object.entries(nodes).filter(([, n]) => n.share > 0.002).sort((a, b) => b[1].share - a[1].share);
+    const top = (period.countries || []).slice(0, 9).map((c) => c.code);
+    const flows = new Map();
+    const add = (c, s, v) => {
+        const k = c + "|" + s;
+        flows.set(k, (flows.get(k) || 0) + v);
+    };
+    for (const [site, n] of sites) {
+        let rest = n.share;
+        for (const c of n.countries || []) {
+            const v = n.share * c.share;
+            rest -= v;
+            add(top.includes(c.code) ? c.code : "other", site, v);
+        }
+        if (rest > 0) {
+            add("other", site, rest);
+        }
+    }
+    const left = [...top, "other"].map((c) => ({ id: c, v: 0 }));
+    const right = sites.map(([s]) => ({ id: s, v: 0 }));
+    const L = Object.fromEntries(left.map((x) => [x.id, x]));
+    const R = Object.fromEntries(right.map((x) => [x.id, x]));
+    for (const [k, v] of flows) {
+        const [c, s] = k.split("|");
+        L[c].v += v;
+        R[s].v += v;
+    }
+    left.sort((a, b) => (a.id === "other") - (b.id === "other") || b.v - a.v);
+    const total = left.reduce((a, x) => a + x.v, 0);
+    if (!total) {
+        box.replaceChildren(svg("text", { x: 0, y: 20 }, "no data yet"));
+        return;
+    }
+    const H = 420, gap = 4, x0 = 150, x1 = 618, w = 8;
+    const place = (col) => {
+        const shown = col.filter((x) => x.v > 0);
+        const room = H - gap * (shown.length - 1);
+        let scale = room / total;
+        for (let i = 0; i < 4; i++) {
+            const small = shown.filter((x) => x.v * scale < 14);
+            const big = total - small.reduce((a, x) => a + x.v, 0);
+            if (big <= 0) {
+                break;
+            }
+            scale = (room - 14 * small.length) / big;
+        }
+        let y = 0;
+        for (const x of shown) {
+            x.y = y;
+            x.h = Math.max(14, x.v * scale);
+            x.off = (x.h - x.v * scale) / 2;
+            y += x.h + gap;
+        }
+        return { shown, scale };
+    };
+    const lp = place(left);
+    const rp = place(right);
+    const out = [];
+    const bands = [];
+    const order = [...flows].sort((a, b) => b[1] - a[1]);
+    for (const [k, v] of order) {
+        const [c, s] = k.split("|");
+        const a = L[c], b = R[s];
+        const t1 = v * lp.scale, t2 = v * rp.scale;
+        const ya = a.y + a.off + t1 / 2, yb = b.y + b.off + t2 / 2;
+        a.off += t1;
+        b.off += t2;
+        const mx = (x0 + w + x1) / 2;
+        const p = svg("path", { class: "band", d: `M${x0 + w},${ya} C${mx},${ya} ${mx},${yb} ${x1},${yb}`, "stroke-width": Math.max(0.6, (t1 + t2) / 2) });
+        p.dataset.c = c;
+        p.dataset.s = s;
+        p.appendChild(svg("title", {}, `${c === "other" ? "Other countries" : country(c)} → ${s} ${SITES[s] || ""}: ${pct.format(v / total)}`));
+        bands.push(p);
+    }
+    out.push(...bands);
+    const focus = (key, val) => {
+        box.classList.toggle("focus", !!key);
+        for (const b of bands) {
+            b.classList.toggle("on", !!key && b.dataset[key] === val);
+        }
+    };
+    for (const x of lp.shown) {
+        const g = svg("g", { class: "side" });
+        g.append(
+            svg("rect", { class: "bar", x: x0, y: x.y, width: w, height: x.h }),
+            svg("text", { x: x0 - 52, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, x.id === "other" ? "Other" : country(x.id)),
+            svg("text", { class: "pct", x: x0 - 8, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, pct.format(x.v / total))
+        );
+        g.addEventListener("pointerenter", () => focus("c", x.id));
+        g.addEventListener("pointerleave", () => focus());
+        out.push(g);
+    }
+    for (const x of rp.shown) {
+        const g = svg("g", { class: "side" });
+        g.append(
+            svg("rect", { class: "bar", x: x1, y: x.y, width: w, height: x.h }),
+            svg("text", { x: x1 + w + 8, y: x.y + x.h / 2 + 4 }, x.id + " " + (SITES[x.id] || "")),
+            svg("text", { class: "pct", x: 768, y: x.y + x.h / 2 + 4, "text-anchor": "end" }, pct.format(x.v / total))
+        );
+        g.addEventListener("pointerenter", () => focus("s", x.id));
+        g.addEventListener("pointerleave", () => focus());
+        out.push(g);
+    }
+    box.replaceChildren(...out);
+}
+
+function drawNets(period) {
+    const byName = new Map();
+    for (const n of period.networks || []) {
+        const key = n.name || "AS" + n.asn;
+        const m = byName.get(key) || { name: key, share: 0, asns: [] };
+        m.share += n.share;
+        m.asns.push("AS" + n.asn);
+        byName.set(key, m);
+    }
+    const nets = [...byName.values()].sort((a, b) => b.share - a.share).slice(0, 30);
+    const max = nets.reduce((m, n) => Math.max(m, n.share), 0) || 1;
+    $("nets").replaceChildren(...nets.map((n) => {
+        const meter = cell("", "meter");
+        const fill = document.createElement("div");
+        fill.className = "fill";
+        fill.style.width = (100 * n.share / max).toFixed(1) + "%";
+        meter.appendChild(fill);
+        const name = cell(n.name);
+        name.title = n.asns.join(", ");
+        return row(name, meter, cell(pct.format(n.share), "share"));
+    }));
+}
+
+async function loadPeriod() {
+    try {
+        const res = await fetch("/api/stats.json", { cache: "no-store" });
+        if (!res.ok) {
+            return;
+        }
+        const d = await res.json();
+        if (d.period) {
+            drawFlow(d.period);
+            drawNets(d.period);
+        }
+    } catch {}
+}
+loadPeriod();
+setInterval(() => document.hidden || loadPeriod(), 60000);
+
+</script>
+</body>
+</html>
