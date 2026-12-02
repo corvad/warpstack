@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"log/slog"
@@ -657,5 +658,32 @@ func TestWildcardCertificateCoversSubdomains(t *testing.T) {
 	h.HTTP().ServeHTTP(w, r)
 	if w.Code != http.StatusOK {
 		t.Errorf("a site without any certificate is still served over HTTP: %d", w.Code)
+	}
+}
+
+func TestTimeEndpoint(t *testing.T) {
+	h, _ := newTestHandler(t, false)
+	before := unixMillis(time.Now())
+	w := get(h.HTTP(), http.MethodGet, testHost, TimePath)
+	after := unixMillis(time.Now())
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200", w.Code)
+	}
+	if got := w.Header().Get("Cache-Control"); got != "no-store" {
+		t.Errorf("Cache-Control = %q, want no-store", got)
+	}
+	var body timeBody
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("decode %q: %v", w.Body.String(), err)
+	}
+	if body.Site != "tst" {
+		t.Errorf("site = %q, want tst", body.Site)
+	}
+	if body.Recv < before-1 || body.Xmit < body.Recv || body.Xmit > after+1 {
+		t.Errorf("timestamps out of [%.3f, %.3f]: recv=%.3f xmit=%.3f", before, after, body.Recv, body.Xmit)
+	}
+	head := get(h.HTTP(), http.MethodHead, testHost, TimePath)
+	if head.Code != http.StatusOK || head.Body.Len() != 0 {
+		t.Errorf("HEAD %s: status=%d len=%d", TimePath, head.Code, head.Body.Len())
 	}
 }

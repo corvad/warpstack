@@ -129,6 +129,23 @@ nav ul {
     font-family: "Google Sans Code", monospace;
     color: #222;
 }
+.clock {
+    margin: 18px 0 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 16px;
+    font-family: "Google Sans Code", monospace;
+    font-variant-numeric: tabular-nums;
+}
+.clock .utc {
+    font-size: clamp(1.05rem, 3.2vw, 1.35rem);
+    color: #222;
+}
+.clock .meta {
+    font-size: 13px;
+    color: #555;
+}
 .brand {
     display: flex;
     align-items: center;
@@ -194,6 +211,10 @@ nav ul {
     <p class="big">time.corvaglianetworks.com</p>
     <p class="lede">Public NTP, NTS, and Roughtime. IPv4 and IPv6.<br>Stratum 2, synced to nearby stratum 1 servers.</p>
     <p class="count"><a href="https://corvaglianetworks.com/metrics/"><span class="n" id="served">–</span> requests served</a></p>
+    <div class="clock" aria-live="off">
+        <span class="utc" id="clock">–</span>
+        <span class="meta" id="clock-meta"></span>
+    </div>
 
     <h2>NTP, chrony and ntpd</h2>
     <div class="copy"><pre>server time.corvaglianetworks.com iburst</pre></div>
@@ -244,6 +265,77 @@ for (const pre of document.querySelectorAll(".copy pre")) {
     pre.parentElement.appendChild(b);
 }
 
+const cities = {
+    ewr: "New York", mia: "Miami", dfw: "Dallas", sjc: "Silicon Valley", lax: "Los Angeles",
+    mex: "Mexico City", gru: "São Paulo", mad: "Madrid", fra: "Frankfurt", waw: "Warsaw",
+    jnb: "Johannesburg", bom: "Mumbai", del: "Delhi", sin: "Singapore", icn: "Seoul",
+    tyo: "Tokyo", nrt: "Tokyo", syd: "Sydney"
+};
+const reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const clockEl = document.getElementById("clock");
+const clockMetaEl = document.getElementById("clock-meta");
+const clock = { baseServer: null, basePerf: 0, shown: "" };
+
+function pad2(n) {
+    return n < 10 ? "0" + n : "" + n;
+}
+function formatUTC(ms, tenths) {
+    const d = new Date(ms);
+    const base = d.getUTCFullYear() + "-" + pad2(d.getUTCMonth() + 1) + "-" + pad2(d.getUTCDate()) + " " +
+        pad2(d.getUTCHours()) + ":" + pad2(d.getUTCMinutes()) + ":" + pad2(d.getUTCSeconds());
+    return tenths ? base + "." + Math.floor((ms % 1000 + 1000) % 1000 / 100) + " UTC" : base + " UTC";
+}
+async function sampleTime() {
+    const t0 = Date.now();
+    const p0 = performance.now();
+    const res = await fetch("/api/time", { cache: "no-store" });
+    const p3 = performance.now();
+    if (!res.ok) {
+        return null;
+    }
+    const d = await res.json();
+    if (typeof d.recv !== "number" || typeof d.xmit !== "number") {
+        return null;
+    }
+    const elapsed = p3 - p0;
+    const t3 = t0 + elapsed;
+    const rtt = Math.max(0, elapsed - Math.max(0, d.xmit - d.recv));
+    const offset = (d.recv - t0 + (d.xmit - t3)) / 2;
+    const site = d.site || res.headers.get("X-Served-By") || "";
+    return { serverAtP3: d.xmit + rtt / 2, p3, rtt, offset, site };
+}
+async function syncClock(rounds) {
+    let best = null;
+    for (let i = 0; i < rounds; i++) {
+        try {
+            const s = await sampleTime();
+            if (s && (!best || s.rtt < best.rtt)) {
+                best = s;
+            }
+        } catch {}
+        if (i + 1 < rounds) {
+            await new Promise((r) => setTimeout(r, 60));
+        }
+    }
+    if (!best) {
+        return;
+    }
+    clock.baseServer = best.serverAtP3;
+    clock.basePerf = best.p3;
+    const parts = [];
+    if (best.site) {
+        parts.push(cities[best.site] ? best.site + " " + cities[best.site] : best.site);
+    }
+    parts.push(Math.max(1, Math.round(best.rtt)) + " ms");
+    const off = Math.round(best.offset);
+    if (Math.abs(off) < 1) {
+        parts.push("local clock within 1 ms");
+    } else {
+        parts.push("local clock " + (off > 0 ? "+" : "−") + Math.abs(off) + " ms");
+    }
+    clockMetaEl.textContent = parts.join(" · ");
+}
+
 const served = { base: null, rate: 0, anchor: 0, value: null, prev: 0, shown: "" };
 const fmt = new Intl.NumberFormat("en-US");
 async function load() {
@@ -263,7 +355,15 @@ async function load() {
     } catch {}
 }
 function frame() {
+    const p = performance.now();
     const t = Date.now() / 1000;
+    if (clock.baseServer !== null) {
+        const text = formatUTC(clock.baseServer + (p - clock.basePerf), !reducedMotion.matches);
+        if (text !== clock.shown) {
+            clock.shown = text;
+            clockEl.textContent = text;
+        }
+    }
     if (served.base !== null) {
         const target = served.base + served.rate * Math.max(0, t - served.anchor);
         if (served.value === null || Math.abs(target - served.value) > served.rate * 120 + 1000) {
@@ -283,7 +383,9 @@ function frame() {
     requestAnimationFrame(frame);
 }
 load();
+syncClock(4);
 setInterval(() => document.hidden || load(), 5000);
+setInterval(() => document.hidden || syncClock(2), 15000);
 requestAnimationFrame(frame);
 </script>
 </body>

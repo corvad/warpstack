@@ -3,6 +3,7 @@ package httpd
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
@@ -18,6 +19,7 @@ import (
 )
 
 const (
+	TimePath        = "/api/time"
 	expiryWarning   = 21 * 24 * time.Hour
 	challengePrefix = "/.well-known/acme-challenge/"
 	maxTokenLength  = 128
@@ -259,7 +261,33 @@ func challengeToken(urlPath string) (string, bool) {
 	return token, true
 }
 
+type timeBody struct {
+	Site string  `json:"site"`
+	Recv float64 `json:"recv"`
+	Xmit float64 `json:"xmit"`
+}
+
+func unixMillis(t time.Time) float64 {
+	return float64(t.UnixNano()) / 1e6
+}
+
+func (h *Handler) serveTime(w http.ResponseWriter, r *http.Request, received time.Time) {
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.WriteHeader(http.StatusOK)
+		return
+	}
+	body, _ := json.Marshal(timeBody{
+		Site: h.cfg.NodeName,
+		Recv: unixMillis(received),
+		Xmit: unixMillis(time.Now()),
+	})
+	w.Write(body)
+}
+
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request, plain bool) {
+	received := time.Now()
 	header := w.Header()
 	header.Set("Server", "warpstack")
 	header.Set("X-Served-By", h.cfg.NodeName)
@@ -306,6 +334,10 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, plain bool) {
 		return
 	}
 	header.Set("X-Content-Type-Options", "nosniff")
+	if r.URL.Path == TimePath {
+		h.serveTime(w, r, received)
+		return
+	}
 	site.ServeHTTP(w, r)
 }
 
