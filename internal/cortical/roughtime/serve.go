@@ -329,7 +329,7 @@ func (s *Server) Serve(ctx context.Context, conn *net.UDPConn) error {
 				s.invalid.Add(1)
 				continue
 			}
-			if !s.limiter.allow(src.Addr(), now) {
+			if !s.limiter.Allow(src.Addr(), now) {
 				s.limited.Add(1)
 				continue
 			}
@@ -376,29 +376,6 @@ func (s *Server) work(conn *net.UDPConn, queue <-chan datagram) {
 					s.replies.Add(1)
 				}
 			}
-		}
-	}
-}
-
-func (s *Server) listen(ctx context.Context, addr netip.AddrPort) {
-	waiting := false
-	for ctx.Err() == nil {
-		conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(addr))
-		if err == nil {
-			waiting = false
-			s.logger.Info("roughtime listening", "addr", addr, "transport", "udp")
-			err = s.Serve(ctx, conn)
-			conn.Close()
-			if err != nil {
-				s.logger.Warn("roughtime listener failed, rebinding", "addr", addr, "error", err)
-			}
-		} else if !waiting {
-			waiting = true
-			s.logger.Warn("roughtime cannot bind yet, retrying", "addr", addr, "error", err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(bindRetry):
 		}
 	}
 }
@@ -461,7 +438,7 @@ func (s *Server) serveConn(ctx context.Context, conn *net.TCPConn) {
 		}
 		now := s.now()
 		s.requests.Add(1)
-		if !s.limiter.allow(src.Addr().Unmap(), now) {
+		if !s.limiter.Allow(src.Addr().Unmap(), now) {
 			s.limited.Add(1)
 			continue
 		}
@@ -473,28 +450,5 @@ func (s *Server) serveConn(ctx context.Context, conn *net.TCPConn) {
 			return
 		}
 		s.replies.Add(1)
-	}
-}
-
-func (s *Server) listenTCP(ctx context.Context, addr netip.AddrPort) {
-	waiting := false
-	for ctx.Err() == nil {
-		ln, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(addr))
-		if err == nil {
-			waiting = false
-			s.logger.Info("roughtime listening", "addr", addr, "transport", "tcp")
-			err = s.ServeTCP(ctx, ln)
-			ln.Close()
-			if err != nil {
-				s.logger.Warn("roughtime tcp listener failed, rebinding", "addr", addr, "error", err)
-			}
-		} else if !waiting {
-			waiting = true
-			s.logger.Warn("roughtime cannot bind tcp yet, retrying", "addr", addr, "error", err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(bindRetry):
-		}
 	}
 }

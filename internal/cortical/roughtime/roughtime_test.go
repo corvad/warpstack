@@ -16,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/corvad/warpstack/internal/cortical/ratelimit"
 )
 
 func quiet() *slog.Logger {
@@ -39,7 +41,7 @@ func newTestServer(t *testing.T, synced *atomic.Bool) (*Server, ed25519.PrivateK
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv.limiter = newLimiter(time.Nanosecond, 1<<20)
+	srv.limiter = ratelimit.New(time.Nanosecond, 1<<20)
 	srv.greaseOne = 0
 	return srv, key
 }

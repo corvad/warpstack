@@ -16,7 +16,9 @@ import (
 	"time"
 
 	"github.com/corvad/warpstack/internal/cortical/ledger"
+	"github.com/corvad/warpstack/internal/cortical/listen"
 	"github.com/corvad/warpstack/internal/cortical/metrics"
+	"github.com/corvad/warpstack/internal/cortical/ratelimit"
 )
 
 const (
@@ -27,7 +29,6 @@ const (
 	certRenew    = 12 * time.Hour
 	certBackdate = time.Hour
 	minRadius    = time.Second
-	bindRetry    = 2 * time.Second
 	readBuffer   = 4 << 20
 )
 
@@ -70,7 +71,7 @@ type Server struct {
 	root    ed25519.PrivateKey
 	clock   Clock
 	now     func() time.Time
-	limiter *limiter
+	limiter *ratelimit.Limiter
 	srv     []byte
 	local   map[netip.Addr]bool
 	online  atomic.Pointer[delegation]
@@ -93,7 +94,7 @@ type Server struct {
 }
 
 func NewServer(logger *slog.Logger, root ed25519.PrivateKey, clock Clock) (*Server, error) {
-	s := &Server{logger: logger, root: root, clock: clock, now: time.Now, limiter: newLimiter(limitInterval, limitBurst)}
+	s := &Server{logger: logger, root: root, clock: clock, now: time.Now, limiter: ratelimit.Default()}
 	s.versions = newVersionCounts()
 	s.greaseOne = greaseOneIn
 	s.srv = srvValue(root.Public().(ed25519.PublicKey))
@@ -269,11 +270,11 @@ func Run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				srv.listen(ctx, ap)
+				listen.UDP(ctx, srv.logger.With("service", "roughtime"), ap, srv.Serve)
 			}()
 			go func() {
 				defer wg.Done()
-				srv.listenTCP(ctx, ap)
+				listen.TCP(ctx, srv.logger.With("service", "roughtime"), ap, srv.ServeTCP)
 			}()
 		}
 	}

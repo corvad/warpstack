@@ -12,12 +12,13 @@ import (
 	"time"
 
 	"github.com/corvad/warpstack/internal/cortical/ledger"
+	"github.com/corvad/warpstack/internal/cortical/listen"
 	"github.com/corvad/warpstack/internal/cortical/metrics"
+	"github.com/corvad/warpstack/internal/cortical/ratelimit"
 )
 
 const (
 	DefaultPort = 3478
-	bindRetry   = 2 * time.Second
 	readBuffer  = 4 << 20
 )
 
@@ -29,7 +30,7 @@ type Config struct {
 
 type Server struct {
 	logger  *slog.Logger
-	limiter *limiter
+	limiter *ratelimit.Limiter
 	local   map[netip.Addr]bool
 
 	self     atomic.Uint64
@@ -41,7 +42,7 @@ type Server struct {
 }
 
 func NewServer(logger *slog.Logger) *Server {
-	return &Server{logger: logger, limiter: newLimiter(limitInterval, limitBurst)}
+	return &Server{logger: logger, limiter: ratelimit.Default()}
 }
 
 func (s *Server) Serve(ctx context.Context, conn *net.UDPConn) error {
@@ -73,36 +74,13 @@ func (s *Server) Serve(ctx context.Context, conn *net.UDPConn) error {
 			s.invalid.Add(1)
 			continue
 		}
-		if !s.limiter.allow(src.Addr(), time.Now()) {
+		if !s.limiter.Allow(src.Addr(), time.Now()) {
 			s.limited.Add(1)
 			continue
 		}
 		size := reply(out, req, src)
 		if _, err := conn.WriteToUDPAddrPort(out[:size], src); err == nil {
 			s.replies.Add(1)
-		}
-	}
-}
-
-func (s *Server) listen(ctx context.Context, addr netip.AddrPort) {
-	waiting := false
-	for ctx.Err() == nil {
-		conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(addr))
-		if err == nil {
-			waiting = false
-			s.logger.Info("listening", "addr", addr)
-			err = s.Serve(ctx, conn)
-			conn.Close()
-			if err != nil {
-				s.logger.Warn("listener failed, rebinding", "addr", addr, "error", err)
-			}
-		} else if !waiting {
-			waiting = true
-			s.logger.Warn("cannot bind yet, retrying", "addr", addr, "error", err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(bindRetry):
 		}
 	}
 }
@@ -156,7 +134,7 @@ func Run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			srv.listen(ctx, netip.AddrPortFrom(a, cfg.Port))
+			listen.UDP(ctx, srv.logger, netip.AddrPortFrom(a, cfg.Port), srv.Serve)
 		}()
 	}
 	wg.Wait()

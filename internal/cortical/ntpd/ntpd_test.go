@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/corvad/warpstack/internal/cortical/ratelimit"
 )
 
 func quiet() *slog.Logger {
@@ -205,45 +207,6 @@ func TestBuildReply(t *testing.T) {
 	}
 }
 
-func TestLimiter(t *testing.T) {
-	l := newLimiter(250*time.Millisecond, 4)
-	a := netip.MustParseAddr("192.0.2.1")
-	now := time.Unix(1796054400, 0)
-	for i := range 4 {
-		if !l.allow(a, now) {
-			t.Fatalf("packet %d of the burst was dropped", i+1)
-		}
-	}
-	if l.allow(a, now) {
-		t.Error("packet beyond the burst was allowed")
-	}
-	if !l.allow(netip.MustParseAddr("192.0.2.2"), now) {
-		t.Error("another client was limited")
-	}
-	if !l.allow(netip.MustParseAddr("::ffff:192.0.2.3"), now) {
-		t.Error("a mapped address was limited")
-	}
-	if l.allow(a, now.Add(100*time.Millisecond)) {
-		t.Error("allowed before a token was earned")
-	}
-	if !l.allow(a, now.Add(300*time.Millisecond)) {
-		t.Error("dropped after a token was earned")
-	}
-	if !l.allow(a, now.Add(time.Hour)) {
-		t.Error("dropped after a long pause")
-	}
-	v6 := netip.MustParseAddr("2001:db8:0:1200::1")
-	for range 4 {
-		l.allow(v6, now)
-	}
-	if l.allow(netip.MustParseAddr("2001:db8:0:12ff::2"), now) {
-		t.Error("a second address in the same /56 was not limited")
-	}
-	if !l.allow(netip.MustParseAddr("2001:db8:0:1300::1"), now) {
-		t.Error("a neighbouring /56 was limited")
-	}
-}
-
 func startServer(t *testing.T, status func(time.Time) Status) (*Server, netip.AddrPort) {
 	t.Helper()
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
@@ -343,7 +306,7 @@ func TestServeLimitsFloods(t *testing.T) {
 	}
 	defer c.Close()
 	req := append([]byte{4<<3 | 3}, make([]byte, 47)...)
-	const sent = 4 * limitBurst
+	const sent = 4 * ratelimit.DefaultBurst
 	for range sent {
 		if _, err := c.Write(req); err != nil {
 			t.Fatal(err)
@@ -353,8 +316,8 @@ func TestServeLimitsFloods(t *testing.T) {
 	for srv.requests.Load() < sent && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
-	if got := srv.replies.Load(); got < limitBurst || got > limitBurst+8 {
-		t.Errorf("answered %d of %d flooded requests, want about %d", got, sent, limitBurst)
+	if got := srv.replies.Load(); got < ratelimit.DefaultBurst || got > ratelimit.DefaultBurst+8 {
+		t.Errorf("answered %d of %d flooded requests, want about %d", got, sent, ratelimit.DefaultBurst)
 	}
 	if srv.limited.Load() == 0 {
 		t.Error("nothing was rate limited")

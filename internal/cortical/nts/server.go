@@ -15,12 +15,12 @@ import (
 	"time"
 
 	"github.com/corvad/warpstack/internal/cortical/ledger"
+	"github.com/corvad/warpstack/internal/cortical/listen"
 	"github.com/corvad/warpstack/internal/cortical/metrics"
 )
 
 const (
 	certReload = 10 * time.Minute
-	bindRetry  = 2 * time.Second
 	maxKEConns = 256
 	certFile   = "fullchain.pem"
 	keyFile    = "privkey.pem"
@@ -186,29 +186,6 @@ func (s *Server) acceptKE(ctx context.Context, ln net.Listener) error {
 	}
 }
 
-func (s *Server) listen(ctx context.Context, addr netip.AddrPort) {
-	waiting := false
-	for ctx.Err() == nil {
-		ln, err := net.ListenTCP("tcp", net.TCPAddrFromAddrPort(addr))
-		if err == nil {
-			waiting = false
-			s.logger.Info("nts-ke listening", "addr", addr)
-			err = s.acceptKE(ctx, ln)
-			ln.Close()
-			if err != nil {
-				s.logger.Warn("nts-ke listener failed, rebinding", "addr", addr, "error", err)
-			}
-		} else if !waiting {
-			waiting = true
-			s.logger.Warn("nts-ke cannot bind yet, retrying", "addr", addr, "error", err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(bindRetry):
-		}
-	}
-}
-
 func (s *Server) Export(reg *metrics.Registry) {
 	counter := func(name, help string, v *atomic.Uint64) {
 		reg.Collect(metrics.KindCounter, name, help, nil, func() []metrics.Sample {
@@ -256,7 +233,11 @@ func (s *Server) Run(ctx context.Context, cfg Config) error {
 			continue
 		}
 		seen[a] = true
-		start(func() { s.listen(ctx, netip.AddrPortFrom(a, port)) })
+		start(func() {
+			listen.TCP(ctx, s.logger.With("service", "nts-ke"), netip.AddrPortFrom(a, port), func(ctx context.Context, ln *net.TCPListener) error {
+				return s.acceptKE(ctx, ln)
+			})
+		})
 	}
 	wg.Wait()
 	return nil

@@ -1,4 +1,4 @@
-package stund
+package ratelimit
 
 import (
 	"encoding/binary"
@@ -8,9 +8,9 @@ import (
 )
 
 const (
-	limitInterval = 250 * time.Millisecond
-	limitBurst    = 32
-	limitSlots    = 1 << 16
+	DefaultInterval = 250 * time.Millisecond
+	DefaultBurst    = 32
+	slots           = 1 << 16
 )
 
 type slot struct {
@@ -18,19 +18,23 @@ type slot struct {
 	next int64
 }
 
-type limiter struct {
+type Limiter struct {
 	mu       sync.Mutex
 	slots    []slot
 	interval int64
 	slack    int64
 }
 
-func newLimiter(interval time.Duration, burst int) *limiter {
-	return &limiter{
-		slots:    make([]slot, limitSlots),
+func New(interval time.Duration, burst int) *Limiter {
+	return &Limiter{
+		slots:    make([]slot, slots),
 		interval: int64(interval),
 		slack:    int64(interval) * int64(burst-1),
 	}
+}
+
+func Default() *Limiter {
+	return New(DefaultInterval, DefaultBurst)
 }
 
 func clientKey(a netip.Addr) uint64 {
@@ -43,7 +47,7 @@ func clientKey(a netip.Addr) uint64 {
 	return binary.BigEndian.Uint64(b[:8])>>8 | 1<<63
 }
 
-func (l *limiter) allow(a netip.Addr, now time.Time) bool {
+func (l *Limiter) Allow(a netip.Addr, now time.Time) bool {
 	key := clientKey(a)
 	t := now.UnixNano()
 	l.mu.Lock()

@@ -12,13 +12,14 @@ import (
 	"time"
 
 	"github.com/corvad/warpstack/internal/cortical/geoip"
+	"github.com/corvad/warpstack/internal/cortical/listen"
 	"github.com/corvad/warpstack/internal/cortical/metrics"
+	"github.com/corvad/warpstack/internal/cortical/ratelimit"
 )
 
 const (
 	DefaultPort    = 123
 	DefaultChronyc = "/usr/bin/chronyc"
-	bindRetry      = 2 * time.Second
 	statsInterval  = 10 * time.Minute
 )
 
@@ -36,7 +37,7 @@ type Config struct {
 type Server struct {
 	logger  *slog.Logger
 	status  func(time.Time) Status
-	limiter *limiter
+	limiter *ratelimit.Limiter
 	geo     atomic.Pointer[geoip.DB]
 	served  atomic.Uint64
 	tally   *tally
@@ -49,7 +50,7 @@ type Server struct {
 }
 
 func NewServer(logger *slog.Logger, status func(time.Time) Status) *Server {
-	return &Server{logger: logger, status: status, limiter: newLimiter(limitInterval, limitBurst), tally: newTally(time.Now())}
+	return &Server{logger: logger, status: status, limiter: ratelimit.Default(), tally: newTally(time.Now())}
 }
 
 func (s *Server) handle(in []byte, src netip.AddrPort, received time.Time, out []byte) int {
@@ -59,7 +60,7 @@ func (s *Server) handle(in []byte, src netip.AddrPort, received time.Time, out [
 		s.invalid.Add(1)
 		return 0
 	}
-	if !s.limiter.allow(src.Addr(), received) {
+	if !s.limiter.Allow(src.Addr(), received) {
 		s.limited.Add(1)
 		return 0
 	}
@@ -108,29 +109,6 @@ func (s *Server) Serve(ctx context.Context, conn *net.UDPConn) error {
 	defer stop()
 	tuneSocket(conn, s.logger)
 	return s.serve(ctx, conn)
-}
-
-func (s *Server) listen(ctx context.Context, addr netip.AddrPort) {
-	waiting := false
-	for ctx.Err() == nil {
-		conn, err := net.ListenUDP("udp", net.UDPAddrFromAddrPort(addr))
-		if err == nil {
-			waiting = false
-			s.logger.Info("listening", "addr", addr)
-			err = s.Serve(ctx, conn)
-			conn.Close()
-			if err != nil {
-				s.logger.Warn("listener failed, rebinding", "addr", addr, "error", err)
-			}
-		} else if !waiting {
-			waiting = true
-			s.logger.Warn("cannot bind yet, retrying", "addr", addr, "error", err)
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(bindRetry):
-		}
-	}
 }
 
 func (s *Server) Export(reg *metrics.Registry) {
@@ -219,7 +197,7 @@ func Run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 			continue
 		}
 		seen[a] = true
-		start(func() { srv.listen(ctx, netip.AddrPortFrom(a, cfg.Port)) })
+		start(func() { listen.UDP(ctx, srv.logger, netip.AddrPortFrom(a, cfg.Port), srv.Serve) })
 	}
 	wg.Wait()
 	return nil

@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/corvad/warpstack/internal/cortical/ratelimit"
 )
 
 func clientPacket() []byte {
@@ -29,7 +31,7 @@ func TestServeBurst(t *testing.T) {
 		t.Fatal(err)
 	}
 	srv := NewServer(quiet(), syncedStatus)
-	srv.limiter = newLimiter(time.Nanosecond, 1<<20)
+	srv.limiter = ratelimit.New(time.Nanosecond, 1<<20)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(ctx, conn) }()
@@ -115,7 +117,7 @@ func benchServe(b *testing.B, simple bool) {
 		b.Fatal(err)
 	}
 	srv := NewServer(quiet(), syncedStatus)
-	srv.limiter = newLimiter(time.Nanosecond, 1<<30)
+	srv.limiter = ratelimit.New(time.Nanosecond, 1<<30)
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() {
