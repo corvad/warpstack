@@ -43,6 +43,8 @@ sites { name: "sjc" communities: "64600:3257" communities: "64600:3356" communit
 sites { name: "tyo" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64603:3491" }
 sites { name: "icn" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "mad" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:6939" communities: "20473:6601" }
+sites { name: "tlv" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
+sites { name: "scl" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
 services {
   name: "http"
   addresses: "23.165.68.3"
@@ -77,7 +79,15 @@ time_sources {
   servers: "gps.ntp.br"
 }
 time_sources {
-  sites: "fra" sites: "waw" sites: "mad"
+  sites: "scl"
+  servers: "ntp.shoa.cl"
+  servers: "a.st1.ntp.br"
+  servers: "c.st1.ntp.br"
+  servers: "d.st1.ntp.br"
+  servers: "gps.ntp.br"
+}
+time_sources {
+  sites: "fra" sites: "waw" sites: "mad" sites: "tlv"
   servers: "ptbtime1.ptb.de"
   servers: "ptbtime2.ptb.de"
   servers: "tempus1.gum.gov.pl"
