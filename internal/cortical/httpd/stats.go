@@ -40,7 +40,7 @@ const (
 	qRate       = `sum(rate(warpstack_ntp_requests_total[1m]))`
 	qPops       = `sum by (node) (rate(warpstack_ntp_requests_total[1m]))`
 	qDay        = `sum(increase(warpstack_ntp_requests_total[24h]))`
-	qServed     = `sum(warpstack_ntp_served_total + rate(warpstack_ntp_replies_total[2m]) * (time() - timestamp(warpstack_ntp_served_total)))`
+	qServed     = `sum(last_over_time(warpstack_ntp_served_total[5m]) + rate(warpstack_ntp_replies_total[2m]) * (time() - timestamp(last_over_time(warpstack_ntp_served_total[5m]))))`
 	qServedRate = `sum(rate(warpstack_ntp_replies_total[2m]))`
 	qRoughRate  = `sum(rate(warpstack_roughtime_replies_total[1m]))`
 	qRoughDay   = `sum(increase(warpstack_roughtime_replies_total[24h]))`

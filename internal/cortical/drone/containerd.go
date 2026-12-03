@@ -26,6 +26,7 @@ const networkConf = `{
     {
       "type": "bridge",
       "bridge": "` + Bridge + `",
+      "mtu": 1420,
       "isGateway": true,
       "ipMasq": true,
       "hairpinMode": true,
