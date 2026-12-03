@@ -325,6 +325,10 @@ func TestSelfChecksNotCounted(t *testing.T) {
 	if _, err := Query(ctx, addr, pub, VersionRFC); err != nil {
 		t.Fatal(err)
 	}
+	deadline := time.Now().Add(time.Second)
+	for srv.self.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if srv.self.Load() != 1 || srv.requests.Load() != 0 || srv.replies.Load() != 0 || srv.versions.counts["rfc10049"].Load() != 0 {
 		t.Errorf("self %d requests %d replies %d", srv.self.Load(), srv.requests.Load(), srv.replies.Load())
 	}

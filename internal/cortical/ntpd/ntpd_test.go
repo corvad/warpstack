@@ -333,6 +333,10 @@ func TestServeSelfCheckNotCountedAsClientTraffic(t *testing.T) {
 			t.Fatalf("self Query: %v", err)
 		}
 	}
+	deadline := time.Now().Add(time.Second)
+	for srv.self.Load() < probes && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
 	if srv.requests.Load() != 0 || srv.replies.Load() != 0 || srv.limited.Load() != 0 {
 		t.Errorf("self queries leaked into client counters: req=%d rep=%d lim=%d", srv.requests.Load(), srv.replies.Load(), srv.limited.Load())
 	}
