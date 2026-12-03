@@ -205,6 +205,11 @@ func (h *Handler) Reload() error {
 	}
 	sites := make(map[string]http.Handler, len(roots))
 	proxies := make(map[string]http.Handler, len(upstreams))
+	type sharedStats struct {
+		stats  *statsSource
+		detail *detailCache
+	}
+	statsByUp := make(map[Upstream]sharedStats)
 	for host, root := range roots {
 		if _, ok := redirects[host]; ok {
 			root.Close()
@@ -217,8 +222,13 @@ func (h *Handler) Reload() error {
 		}
 		sites[host] = http.FileServerFS(indexOnly{root.FS()})
 		if up, ok := stats[host]; ok {
-			src := h.statsSource(up)
-			sites[host] = withStats{site: sites[host], stats: src, detail: &detailCache{src: src}}
+			sh, ok := statsByUp[up]
+			if !ok {
+				src := h.statsSource(up)
+				sh = sharedStats{stats: src, detail: &detailCache{src: src}}
+				statsByUp[up] = sh
+			}
+			sites[host] = withStats{site: sites[host], stats: sh.stats, detail: sh.detail}
 		}
 	}
 	for host, cert := range certs {

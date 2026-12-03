@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -21,15 +22,18 @@ import (
 )
 
 const (
-	StatsFile  = "_stats"
-	StatsPath  = "/api/stats.json"
-	statsFresh = 5 * time.Second
-	statsStale = time.Minute
-	statsQuery = 4 * time.Second
-	statsSpan  = 15 * time.Minute
-	statsStep  = 15 * time.Second
-	periodAge  = 10 * time.Minute
-	periodWait = time.Minute
+	StatsFile    = "_stats"
+	StatsPath    = "/api/stats.json"
+	statsFresh   = 5 * time.Second
+	statsStale   = time.Minute
+	statsQuery   = 4 * time.Second
+	statsSpan    = 15 * time.Minute
+	statsStep    = 15 * time.Second
+	periodAge    = 10 * time.Minute
+	periodJitter = 3 * time.Minute
+	periodWait   = time.Minute
+	queryRetries = 3
+	retryBase    = 250 * time.Millisecond
 )
 
 const (
@@ -154,6 +158,7 @@ type statsSource struct {
 	periodMu      sync.Mutex
 	period        *statsPeriod
 	periodAt      time.Time
+	periodTTL     time.Duration
 	periodRunning bool
 }
 
@@ -182,29 +187,49 @@ func (h *Handler) statsSource(up Upstream) *statsSource {
 
 func (s *statsSource) query(ctx context.Context, path string, params url.Values) ([]promSample, error) {
 	u := "http://" + s.up.Job + path + "?" + params.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
-	if err != nil {
-		return nil, err
+	for attempt := 0; ; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.client.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		if (res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable) && attempt < queryRetries {
+			io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
+			res.Body.Close()
+			backoff := retryBase<<attempt + rand.N(retryBase)
+			timer := time.NewTimer(backoff)
+			select {
+			case <-timer.C:
+				continue
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			}
+		}
+		var pr promResponse
+		err = json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&pr)
+		res.Body.Close()
+		if err != nil {
+			return nil, fmt.Errorf("%s: HTTP %d: %w", params.Get("query"), res.StatusCode, err)
+		}
+		if pr.Status != "success" {
+			return nil, fmt.Errorf("%s: %s", params.Get("query"), pr.Error)
+		}
+		return pr.Data.Result, nil
 	}
-	res, err := s.client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer res.Body.Close()
-	var pr promResponse
-	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&pr); err != nil {
-		return nil, fmt.Errorf("%s: HTTP %d: %w", params.Get("query"), res.StatusCode, err)
-	}
-	if pr.Status != "success" {
-		return nil, fmt.Errorf("%s: %s", params.Get("query"), pr.Error)
-	}
-	return pr.Data.Result, nil
 }
 
 func (s *statsSource) parallel(ctx context.Context, queries []string, at string) ([][]promSample, []error) {
+	return s.parallelLimit(ctx, queries, at, 8)
+}
+
+func (s *statsSource) parallelLimit(ctx context.Context, queries []string, at string, limit int) ([][]promSample, []error) {
 	results := make([][]promSample, len(queries))
 	errs := make([]error, len(queries))
-	sem := make(chan struct{}, 8)
+	sem := make(chan struct{}, limit)
 	var wg sync.WaitGroup
 	for i, q := range queries {
 		wg.Add(1)
@@ -294,8 +319,8 @@ func (s *statsSource) collect(ctx context.Context) (statsBody, error) {
 func (s *statsSource) collectPeriod(ctx context.Context) (*statsPeriod, error) {
 	at := strconv.FormatInt(s.now().Unix(), 10)
 	queries := []string{qCountries, qNetworks, qCounted, qCountryN, qNetworkN, qPeak, qSince, qNodeCountries, qNodeNetworks, qNodeCounted, qNodeDay, qPeakAt}
-	results, errs := s.parallel(ctx, queries, at)
-	if err := errors.Join(errs[0], errs[1], errs[2]); err != nil {
+	results, errs := s.parallelLimit(ctx, queries, at, 2)
+	if err := errors.Join(errs[0], errs[1], errs[2], errs[7], errs[9]); err != nil {
 		return nil, err
 	}
 	for i := 3; i < len(queries); i++ {
@@ -382,7 +407,11 @@ func (s *statsSource) collectPeriod(ctx context.Context) (*statsPeriod, error) {
 func (s *statsSource) currentPeriod() *statsPeriod {
 	s.periodMu.Lock()
 	defer s.periodMu.Unlock()
-	if !s.periodRunning && (s.period == nil || s.now().Sub(s.periodAt) >= periodAge) {
+	ttl := s.periodTTL
+	if ttl == 0 {
+		ttl = periodAge
+	}
+	if !s.periodRunning && (s.period == nil || s.now().Sub(s.periodAt) >= ttl) {
 		s.periodRunning = true
 		go func() {
 			ctx, cancel := context.WithTimeout(context.Background(), periodWait)
@@ -396,6 +425,7 @@ func (s *statsSource) currentPeriod() *statsPeriod {
 				return
 			}
 			s.period, s.periodAt = p, s.now()
+			s.periodTTL = periodAge + rand.N(periodJitter)
 		}()
 	}
 	return s.period

@@ -249,3 +249,73 @@ func TestStats(t *testing.T) {
 		t.Errorf("an old copy must not be served: %d", w.Code)
 	}
 }
+
+func TestStatsSharedSource(t *testing.T) {
+	var fail atomic.Bool
+	var calls atomic.Int32
+	port, stop := fakeStore(t, &fail, &calls)
+	defer stop()
+	web := filepath.Join(t.TempDir(), "www")
+	for _, host := range []string{"example.org", "time.example.org"} {
+		writeFile(t, filepath.Join(web, host, "index.html"), "page")
+		writeFile(t, filepath.Join(web, host, StatsFile), "store:"+port+"\n")
+	}
+	h, err := NewHandler(Config{WebDir: web, TLSDir: filepath.Join(t.TempDir(), "tls"), Backends: map[string][]string{"store": {"127.0.0.1"}}}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := h.state.Load()
+	a := st.sites["example.org"].(withStats)
+	b := st.sites["time.example.org"].(withStats)
+	if a.stats != b.stats || a.detail != b.detail {
+		t.Error("sites with the same _stats upstream should share one statsSource and detailCache")
+	}
+}
+
+func TestStatsQueryRetry429AndPeriodRequiresNodes(t *testing.T) {
+	var attempts atomic.Int32
+	var failNodes atomic.Bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("query")
+		if q == qRate && attempts.Add(1) == 1 {
+			http.Error(w, "cannot execute more than N concurrent requests", http.StatusTooManyRequests)
+			return
+		}
+		if failNodes.Load() && q == qNodeCounted {
+			http.Error(w, "busy", http.StatusBadGateway)
+			return
+		}
+		switch q {
+		case qRate, qCounted:
+			w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{},"value":[1796090030,"1000"]}]}}`))
+		case qCountries:
+			w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"country":"MX"},"value":[1796090030,"500"]}]}}`))
+		case qNetworks:
+			w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"asn":"4766","name":"KT"},"value":[1796090030,"250"]}]}}`))
+		case qNodeCountries:
+			w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"node":"mia","country":"MX"},"value":[1796090030,"500"]}]}}`))
+		case qNodeCounted:
+			w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[{"metric":{"node":"mia"},"value":[1796090030,"500"]}]}}`))
+		default:
+			w.Write([]byte(`{"status":"success","data":{"resultType":"vector","result":[]}}`))
+		}
+	}))
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	web := filepath.Join(t.TempDir(), "www")
+	writeFile(t, filepath.Join(web, "example.org", "index.html"), "page")
+	writeFile(t, filepath.Join(web, "example.org", StatsFile), "store:"+port+"\n")
+	h, err := NewHandler(Config{WebDir: web, TLSDir: filepath.Join(t.TempDir(), "tls"), Backends: map[string][]string{"store": {"127.0.0.1"}}}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := h.state.Load().sites["example.org"].(withStats).stats.(*statsSource)
+	rs, err := st.query(t.Context(), "/api/v1/query", map[string][]string{"query": {qRate}})
+	if err != nil || len(rs) != 1 {
+		t.Fatalf("expected 429 retry to succeed, got rs=%v err=%v", rs, err)
+	}
+	failNodes.Store(true)
+	if p, err := st.collectPeriod(t.Context()); err == nil || p != nil {
+		t.Fatalf("expected collectPeriod to fail when qNodeCounted fails, got p=%+v err=%v", p, err)
+	}
+}
