@@ -91,6 +91,7 @@ func runNTP(ctx context.Context, logger *slog.Logger) error {
 		GeoDir:   install.GeoDir,
 		GeoToken: token,
 		StateDir: install.NTPStateDir,
+		XDP:      true,
 		NTS:      ntsHook,
 		Also:     also,
 	})

@@ -47,6 +47,7 @@ message Neighbor {
 message Site {
     string name = 1;
     repeated string communities = 2;
+    bool ntp_xdp = 3;
 }
 
 message TimeSources {

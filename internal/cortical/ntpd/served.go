@@ -65,7 +65,7 @@ func (l *servedLedger) run(ctx context.Context, s *Server) {
 	defer ticker.Stop()
 	last := s.served.Load()
 	write := func() {
-		total := s.served.Load() + s.replies.Load()
+		total := s.served.Load() + s.totalReplies()
 		if total == last {
 			return
 		}

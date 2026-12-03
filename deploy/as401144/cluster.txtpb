@@ -19,7 +19,7 @@ providers {
   neighbors { address: "169.254.169.254" asn: 64515 multihop: 2 }
   neighbors { address: "2001:19f0:ffff::1" asn: 64515 multihop: 2 }
 }
-sites { name: "ewr" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:9002" communities: "20473:6000:9002" communities: "0:9002" }
+sites { name: "ewr" ntp_xdp: true communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:9002" communities: "20473:6000:9002" communities: "0:9002" }
 sites { name: "mia" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" communities: "64600:3303" communities: "20473:6000:3303" communities: "0:3303" }
 sites { name: "dfw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "mex" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" communities: "0:7195" }

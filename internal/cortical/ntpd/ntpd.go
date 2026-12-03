@@ -31,6 +31,7 @@ type Config struct {
 	GeoDir   string
 	GeoToken string
 	StateDir string
+	XDP      bool
 	NTS      func(in, out []byte, src netip.AddrPort) (int, bool)
 	Also     []func(context.Context, func(time.Time) Status)
 }
@@ -43,6 +44,7 @@ type Server struct {
 	geo     atomic.Pointer[geoip.DB]
 	served  atomic.Uint64
 	tally   *tally
+	xdp     *xdpFastPath
 	nts     func(in, out []byte, src netip.AddrPort) (int, bool)
 
 	self       atomic.Uint64
@@ -139,21 +141,31 @@ func (s *Server) Serve(ctx context.Context, conn *net.UDPConn) error {
 	return s.serve(ctx, conn)
 }
 
+func (s *Server) totalReplies() uint64 {
+	return s.replies.Load() + s.xdp.stats().replies
+}
+
 func (s *Server) Export(reg *metrics.Registry) {
-	counter := func(name, help string, v *atomic.Uint64) {
+	counter := func(name, help string, fn func() uint64) {
 		reg.Collect(metrics.KindCounter, name, help, nil, func() []metrics.Sample {
-			return []metrics.Sample{{Value: float64(v.Load())}}
+			return []metrics.Sample{{Value: float64(fn())}}
 		})
 	}
-	counter("warpstack_ntp_requests_total", "NTP packets received.", &s.requests)
-	counter("warpstack_ntp_replies_total", "NTP replies sent.", &s.replies)
+	counter("warpstack_ntp_requests_total", "NTP packets received.", func() uint64 { return s.requests.Load() + s.xdp.stats().requests })
+	counter("warpstack_ntp_replies_total", "NTP replies sent.", s.totalReplies)
 	reg.Collect(metrics.KindCounter, "warpstack_ntp_served_total", "NTP replies sent by this node since it first served, kept across restarts.", nil, func() []metrics.Sample {
-		return []metrics.Sample{{Value: float64(s.served.Load() + s.replies.Load())}}
+		return []metrics.Sample{{Value: float64(s.served.Load() + s.totalReplies())}}
 	})
-	counter("warpstack_ntp_rate_limited_total", "NTP requests dropped by the per-client rate limit.", &s.limited)
-	counter("warpstack_ntp_self_replies_total", "NTP replies to this node's own health checks, not counted as requests.", &s.self)
-	counter("warpstack_ntp_invalid_total", "NTP packets dropped as malformed or not client requests.", &s.invalid)
-	counter("warpstack_ntp_send_errors_total", "NTP replies dropped due to socket send errors.", &s.sendErrors)
+	counter("warpstack_ntp_rate_limited_total", "NTP requests dropped by the per-client rate limit.", func() uint64 { return s.limited.Load() + s.xdp.stats().limited })
+	counter("warpstack_ntp_self_replies_total", "NTP replies to this node's own health checks, not counted as requests.", s.self.Load)
+	counter("warpstack_ntp_invalid_total", "NTP packets dropped as malformed or not client requests.", func() uint64 { return s.invalid.Load() + s.xdp.stats().invalid })
+	counter("warpstack_ntp_send_errors_total", "NTP replies dropped due to socket send errors.", s.sendErrors.Load)
+	reg.Collect(metrics.KindGauge, "warpstack_ntp_xdp_active", "1 while the XDP NTP fast path is attached on this node.", nil, func() []metrics.Sample {
+		if s.xdp != nil {
+			return []metrics.Sample{{Value: 1}}
+		}
+		return []metrics.Sample{{Value: 0}}
+	})
 	gauge := func(name, help string, value func(Status) float64) {
 		reg.Collect(metrics.KindGauge, name, help, nil, func() []metrics.Sample {
 			return []metrics.Sample{{Value: value(s.status(time.Now()))}}
@@ -202,6 +214,14 @@ func Run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		srv.local[a.Unmap()] = true
 	}
 	srv.nts = cfg.NTS
+	if cfg.XDP {
+		xdp, err := startXDP(logger, cfg)
+		if err != nil {
+			logger.Warn("XDP fast path unavailable, using UDP sockets", "error", err)
+		} else {
+			srv.xdp = xdp
+		}
+	}
 	srv.Export(metrics.Default())
 	var wg sync.WaitGroup
 	start := func(f func()) {
@@ -213,6 +233,9 @@ func Run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 	}
 	start(func() { tracker.Run(ctx) })
 	start(func() { srv.report(ctx) })
+	if srv.xdp != nil {
+		start(func() { srv.xdp.Run(ctx, srv) })
+	}
 	for _, f := range cfg.Also {
 		start(func() { f(ctx, tracker.Status) })
 	}
