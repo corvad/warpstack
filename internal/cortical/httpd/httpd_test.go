@@ -378,6 +378,24 @@ func TestReleaseHeader(t *testing.T) {
 	}
 }
 
+func TestCustom404(t *testing.T) {
+	web := filepath.Join(t.TempDir(), "www")
+	writeFile(t, filepath.Join(web, testHost, "index.html"), "<h1>home</h1>")
+	writeFile(t, filepath.Join(web, testHost, "404.html"), "<h1>custom not found</h1>")
+	h, err := NewHandler(Config{WebDir: web, TLSDir: t.TempDir()}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := get(h.HTTP(), "GET", testHost, "/does-not-exist")
+	if w.Code != http.StatusNotFound || w.Body.String() != "<h1>custom not found</h1>" || !strings.Contains(w.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("GET missing: code=%d ct=%q body=%q", w.Code, w.Header().Get("Content-Type"), w.Body.String())
+	}
+	hw := get(h.HTTP(), "HEAD", testHost, "/does-not-exist")
+	if hw.Code != http.StatusNotFound || hw.Body.Len() != 0 {
+		t.Fatalf("HEAD missing: code=%d len=%d", hw.Code, hw.Body.Len())
+	}
+}
+
 func TestTLSPolicy(t *testing.T) {
 	h, pool := newTestHandler(t, true)
 	httpLn, err := net.Listen("tcp", "127.0.0.1:0")

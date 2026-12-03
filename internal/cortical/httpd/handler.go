@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -230,7 +231,7 @@ func (h *Handler) Reload() error {
 			proxies[host] = h.proxy(host, up)
 			continue
 		}
-		sites[host] = http.FileServerFS(indexOnly{root.FS()})
+		sites[host] = staticSite(root)
 		if up, ok := stats[host]; ok {
 			sh, ok := statsByUp[up]
 			if !ok {
@@ -261,6 +262,54 @@ func hostOf(hostport string) string {
 		host = h
 	}
 	return strings.ToLower(strings.TrimSuffix(host, "."))
+}
+
+type notFoundCatcher struct {
+	http.ResponseWriter
+	notFound bool
+}
+
+func (c *notFoundCatcher) WriteHeader(code int) {
+	if code == http.StatusNotFound {
+		c.notFound = true
+		return
+	}
+	c.ResponseWriter.WriteHeader(code)
+}
+
+func (c *notFoundCatcher) Write(p []byte) (int, error) {
+	if c.notFound {
+		return len(p), nil
+	}
+	return c.ResponseWriter.Write(p)
+}
+
+func staticSite(root *os.Root) http.Handler {
+	fs := http.FileServerFS(indexOnly{root.FS()})
+	var custom404 []byte
+	if f, err := root.Open("404.html"); err == nil {
+		if info, err := f.Stat(); err == nil && info.Mode().IsRegular() && info.Size() <= 1<<20 {
+			custom404, _ = io.ReadAll(io.LimitReader(f, 1<<20))
+		}
+		f.Close()
+	}
+	if len(custom404) == 0 {
+		return fs
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		c := &notFoundCatcher{ResponseWriter: w}
+		fs.ServeHTTP(c, r)
+		if c.notFound {
+			h := w.Header()
+			h.Del("Content-Length")
+			h.Set("Content-Type", "text/html; charset=utf-8")
+			h.Set("X-Content-Type-Options", "nosniff")
+			w.WriteHeader(http.StatusNotFound)
+			if r.Method != http.MethodHead {
+				_, _ = w.Write(custom404)
+			}
+		}
+	})
 }
 
 func hidden(urlPath string) bool {
