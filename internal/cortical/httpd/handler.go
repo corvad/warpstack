@@ -1,6 +1,7 @@
 package httpd
 
 import (
+	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/json"
@@ -11,8 +12,10 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"os"
+	"path"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -284,6 +287,102 @@ func (c *notFoundCatcher) Write(p []byte) (int, error) {
 	return c.ResponseWriter.Write(p)
 }
 
+var gzipPool = sync.Pool{
+	New: func() any { return gzip.NewWriter(io.Discard) },
+}
+
+func cacheControlFor(urlPath string) string {
+	ext := strings.ToLower(path.Ext(urlPath))
+	if ext == ".woff2" || ext == ".woff" || hasContentHash(path.Base(urlPath)) {
+		return "public, max-age=31536000, immutable"
+	}
+	switch ext {
+	case ".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".ico":
+		return "public, max-age=86400"
+	case ".css", ".js":
+		return "public, max-age=3600"
+	default:
+		return "public, max-age=60"
+	}
+}
+
+func hasContentHash(base string) bool {
+	parts := strings.Split(base, ".")
+	if len(parts) < 3 {
+		return false
+	}
+	for _, seg := range parts[1 : len(parts)-1] {
+		if len(seg) < 16 {
+			continue
+		}
+		hex := true
+		for i := 0; i < len(seg); i++ {
+			c := seg[i]
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
+				hex = false
+				break
+			}
+		}
+		if hex {
+			return true
+		}
+	}
+	return false
+}
+
+func compressiblePath(urlPath string) bool {
+	switch strings.ToLower(path.Ext(urlPath)) {
+	case "", ".html", ".htm", ".css", ".js", ".svg", ".json", ".xml", ".txt", ".webmanifest":
+		return true
+	default:
+		return false
+	}
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	gz          *gzip.Writer
+	wroteHeader bool
+	compress    bool
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.wroteHeader {
+		return
+	}
+	g.wroteHeader = true
+	h := g.ResponseWriter.Header()
+	if code == http.StatusOK && h.Get("Content-Encoding") == "" {
+		g.compress = true
+		h.Del("Content-Length")
+		h.Del("Accept-Ranges")
+		h.Set("Content-Encoding", "gzip")
+		h.Add("Vary", "Accept-Encoding")
+		gz := gzipPool.Get().(*gzip.Writer)
+		gz.Reset(g.ResponseWriter)
+		g.gz = gz
+	}
+	g.ResponseWriter.WriteHeader(code)
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.WriteHeader(http.StatusOK)
+	}
+	if g.compress && g.gz != nil {
+		return g.gz.Write(p)
+	}
+	return g.ResponseWriter.Write(p)
+}
+
+func (g *gzipResponseWriter) Close() {
+	if g.gz != nil {
+		_ = g.gz.Close()
+		gzipPool.Put(g.gz)
+		g.gz = nil
+	}
+}
+
 func staticSite(root *os.Root) http.Handler {
 	fs := http.FileServerFS(indexOnly{root.FS()})
 	var custom404 []byte
@@ -293,15 +392,40 @@ func staticSite(root *os.Root) http.Handler {
 		}
 		f.Close()
 	}
-	if len(custom404) == 0 {
-		return fs
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if w.Header().Get("Cache-Control") == "" {
+			w.Header().Set("Cache-Control", cacheControlFor(r.URL.Path))
+		}
+		useGzip := r.Method == http.MethodGet &&
+			r.Header.Get("Range") == "" &&
+			compressiblePath(r.URL.Path) &&
+			strings.Contains(r.Header.Get("Accept-Encoding"), "gzip")
+
+		if len(custom404) == 0 {
+			if useGzip {
+				gw := &gzipResponseWriter{ResponseWriter: w}
+				defer gw.Close()
+				fs.ServeHTTP(gw, r)
+				return
+			}
+			fs.ServeHTTP(w, r)
+			return
+		}
+
 		c := &notFoundCatcher{ResponseWriter: w}
-		fs.ServeHTTP(c, r)
+		if useGzip {
+			gw := &gzipResponseWriter{ResponseWriter: w}
+			c.ResponseWriter = gw
+			fs.ServeHTTP(c, r)
+			gw.Close()
+		} else {
+			fs.ServeHTTP(c, r)
+		}
 		if c.notFound {
 			h := w.Header()
 			h.Del("Content-Length")
+			h.Del("Content-Encoding")
+			h.Set("Cache-Control", "no-store")
 			h.Set("Content-Type", "text/html; charset=utf-8")
 			h.Set("X-Content-Type-Options", "nosniff")
 			w.WriteHeader(http.StatusNotFound)

@@ -2,6 +2,7 @@ package httpd
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -393,6 +394,55 @@ func TestCustom404(t *testing.T) {
 	hw := get(h.HTTP(), "HEAD", testHost, "/does-not-exist")
 	if hw.Code != http.StatusNotFound || hw.Body.Len() != 0 {
 		t.Fatalf("HEAD missing: code=%d len=%d", hw.Code, hw.Body.Len())
+	}
+}
+
+func TestStaticCacheControlAndGzip(t *testing.T) {
+	web := filepath.Join(t.TempDir(), "www")
+	payload := strings.Repeat("hello warpstack ", 200)
+	writeFile(t, filepath.Join(web, testHost, "index.html"), payload)
+	writeFile(t, filepath.Join(web, testHost, "fonts", "font.woff2"), "fontdata")
+	writeFile(t, filepath.Join(web, testHost, "css", "main.min.04b545bd27aed0050545c50b5aa8c5a5.css"), "body{color:#222}")
+	writeFile(t, filepath.Join(web, testHost, "photo.jpg"), "jpegbytes")
+	h, err := NewHandler(Config{WebDir: web, TLSDir: t.TempDir()}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Gzipped HTML + short cache
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.Host = testHost
+	r.Header.Set("Accept-Encoding", "gzip")
+	w := httptest.NewRecorder()
+	h.HTTP().ServeHTTP(w, r)
+	if w.Code != http.StatusOK || w.Header().Get("Content-Encoding") != "gzip" || w.Header().Get("Cache-Control") != "public, max-age=60" {
+		t.Fatalf("gzip HTML: code=%d ce=%q cc=%q", w.Code, w.Header().Get("Content-Encoding"), w.Header().Get("Cache-Control"))
+	}
+	gr, err := gzip.NewReader(w.Body)
+	if err != nil {
+		t.Fatalf("gzip.NewReader: %v", err)
+	}
+	got, err := io.ReadAll(gr)
+	gr.Close()
+	if err != nil || string(got) != payload {
+		t.Fatalf("decompressed mismatch: err=%v len=%d", err, len(got))
+	}
+
+	// Immutable font & hashed CSS
+	for _, p := range []string{"/fonts/font.woff2", "/css/main.min.04b545bd27aed0050545c50b5aa8c5a5.css"} {
+		w := get(h.HTTP(), "GET", testHost, p)
+		if w.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
+			t.Errorf("%s Cache-Control = %q", p, w.Header().Get("Cache-Control"))
+		}
+	}
+	// Image: 1-day cache, not gzipped
+	r = httptest.NewRequest(http.MethodGet, "/photo.jpg", nil)
+	r.Host = testHost
+	r.Header.Set("Accept-Encoding", "gzip")
+	w = httptest.NewRecorder()
+	h.HTTP().ServeHTTP(w, r)
+	if w.Header().Get("Content-Encoding") != "" || w.Header().Get("Cache-Control") != "public, max-age=86400" {
+		t.Errorf("photo.jpg: ce=%q cc=%q", w.Header().Get("Content-Encoding"), w.Header().Get("Cache-Control"))
 	}
 }
 
