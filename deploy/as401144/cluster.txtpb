@@ -140,6 +140,7 @@ mesh {
 }
 release {
   public_key: "8bzmZdfYgcuXHfBtJJZvkQZX2RopDI6Qnffuj6GhL0k="
+  public_keys: "Sqt9e/ggYdIc0090keVHonQi9K/o1GDoY1Haq7wxH7I="
   port: 7400
 }
 jobs {

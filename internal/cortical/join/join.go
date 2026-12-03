@@ -146,8 +146,43 @@ func sameExceptMesh(a, b *warpstackv1.NodeConfig) bool {
 		n.ClearMesh()
 		n.ClearContainers()
 		n.SetJobs(nil)
+		if n.HasCluster() {
+			n.GetCluster().SetSshAuthorizedKeys(nil)
+		}
 	}
 	return proto.Equal(x, y)
+}
+
+func collectSSHKeys(inline []string, sec secrets.Secrets) ([]string, error) {
+	var out []string
+	seen := make(map[string]bool)
+	add := func(src, raw string) error {
+		line := strings.TrimSpace(raw)
+		if line == "" {
+			return nil
+		}
+		if !config.ValidSSHAuthorizedKey(line) {
+			return fmt.Errorf("%s: invalid SSH authorized_keys entry", src)
+		}
+		if !seen[line] {
+			seen[line] = true
+			out = append(out, line)
+		}
+		return nil
+	}
+	for _, k := range inline {
+		if err := add("cluster.ssh_authorized_keys", k); err != nil {
+			return nil, err
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(sec)) {
+		if name == "ssh_key" || strings.HasPrefix(name, "ssh_key_") {
+			if err := add("secret "+name, sec[name]); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return out, nil
 }
 
 func missingJobSecrets(node *warpstackv1.NodeConfig, sec secrets.Secrets) error {
@@ -261,6 +296,13 @@ func Run(ctx context.Context, opts Options, secretsIn io.Reader) error {
 		return err
 	}
 	if err := secrets.Save(install.SecretsPath, sec); err != nil {
+		return err
+	}
+	sshKeys, err := collectSSHKeys(cluster.GetCluster().GetSshAuthorizedKeys(), sec)
+	if err != nil {
+		return err
+	}
+	if err := install.AuthorizedKeys(sshKeys); err != nil {
 		return err
 	}
 	if err := copyZones(opts.Zones, install.ZoneDir); err != nil {

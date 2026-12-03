@@ -3,10 +3,62 @@ package install
 import (
 	"errors"
 	"net/netip"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+func TestAuthorizedKeys(t *testing.T) {
+	dir := t.TempDir()
+	keysPath := filepath.Join(dir, "warpstack", "authorized_keys")
+	dropinDir := filepath.Join(dir, "sshd_config.d")
+	if err := os.MkdirAll(dropinDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dropinPath := filepath.Join(dropinDir, "99-warpstack-keys.conf")
+	reloads := 0
+	reload := func() error { reloads++; return nil }
+
+	key1 := "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILJfQDXJgVKsfcpe92PLMGJZV70j/jbhRGQIb6cJqR4r k1"
+	key2 := "restrict ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILJfQDXJgVKsfcpe92PLMGJZV70j/jbhRGQIb6cJqR4r k2"
+
+	if err := authorizedKeys(keysPath, dropinPath, []string{key1, key2}, reload); err != nil {
+		t.Fatal(err)
+	}
+	if reloads != 1 {
+		t.Fatalf("reloads = %d, want 1", reloads)
+	}
+	st, err := os.Stat(keysPath)
+	if err != nil || st.Mode().Perm() != 0o600 {
+		t.Fatalf("keysPath stat: %v mode %v", err, st)
+	}
+	got, _ := os.ReadFile(keysPath)
+	if string(got) != key1+"\n"+key2+"\n" {
+		t.Fatalf("keys content = %q", string(got))
+	}
+	dropin, _ := os.ReadFile(dropinPath)
+	if !strings.Contains(string(dropin), ".ssh/authorized_keys") || !strings.Contains(string(dropin), AuthorizedKeysPath) {
+		t.Fatalf("dropin = %q", string(dropin))
+	}
+
+	// Second call with same keys does not reload sshd again.
+	if err := authorizedKeys(keysPath, dropinPath, []string{key1, key2}, reload); err != nil {
+		t.Fatal(err)
+	}
+	if reloads != 1 {
+		t.Fatalf("reloads after idempotent call = %d, want 1", reloads)
+	}
+
+	// Empty list removes the warpstack keys file without error.
+	if err := authorizedKeys(keysPath, dropinPath, nil, reload); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(keysPath); !os.IsNotExist(err) {
+		t.Fatalf("expected keysPath removed, err=%v", err)
+	}
+}
 
 func TestUnitAction(t *testing.T) {
 	const (

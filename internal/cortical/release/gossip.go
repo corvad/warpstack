@@ -76,10 +76,21 @@ type Info struct {
 }
 
 type Cluster struct {
-	Name      string
-	Listen    netip.AddrPort
-	Peers     []Peer
-	PublicKey ed25519.PublicKey
+	Name       string
+	Listen     netip.AddrPort
+	Peers      []Peer
+	PublicKey  ed25519.PublicKey
+	PublicKeys []ed25519.PublicKey
+}
+
+func (c Cluster) keys() []ed25519.PublicKey {
+	if len(c.PublicKeys) > 0 {
+		return c.PublicKeys
+	}
+	if len(c.PublicKey) > 0 {
+		return []ed25519.PublicKey{c.PublicKey}
+	}
+	return nil
 }
 
 type Gossip struct {
@@ -247,7 +258,7 @@ func (g *Gossip) fetch(ctx context.Context, c Cluster, peer Peer, state State) e
 	if err != nil {
 		return err
 	}
-	m, err := Verify(c.PublicKey, sig)
+	m, err := VerifyAny(c.keys(), sig)
 	if err != nil {
 		return err
 	}

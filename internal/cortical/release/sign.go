@@ -71,6 +71,13 @@ func field(line, name string) (string, error) {
 }
 
 func Verify(public ed25519.PublicKey, data []byte) (Manifest, error) {
+	return VerifyAny([]ed25519.PublicKey{public}, data)
+}
+
+func VerifyAny(keys []ed25519.PublicKey, data []byte) (Manifest, error) {
+	if len(keys) == 0 {
+		return Manifest{}, errors.New("release signature: no trusted public keys configured")
+	}
 	if len(data) > MaxSignature {
 		return Manifest{}, errors.New("release signature is too large")
 	}
@@ -110,10 +117,13 @@ func Verify(public ed25519.PublicKey, data []byte) (Manifest, error) {
 	if string(data) != m.body()+lines[4]+"\n" {
 		return Manifest{}, errors.New("release signature is not in canonical form")
 	}
-	if !ed25519.Verify(public, []byte(m.body()), sig) {
-		return Manifest{}, errors.New("release signature does not verify against the pinned key")
+	body := []byte(m.body())
+	for _, pub := range keys {
+		if len(pub) == ed25519.PublicKeySize && ed25519.Verify(pub, body, sig) {
+			return m, nil
+		}
 	}
-	return m, nil
+	return Manifest{}, errors.New("release signature does not verify against the pinned key")
 }
 
 func HashFile(path string) (string, int64, error) {
@@ -131,11 +141,15 @@ func HashFile(path string) (string, int64, error) {
 }
 
 func VerifyFiles(public ed25519.PublicKey, bundle, signature string) (Manifest, error) {
+	return VerifyFilesAny([]ed25519.PublicKey{public}, bundle, signature)
+}
+
+func VerifyFilesAny(keys []ed25519.PublicKey, bundle, signature string) (Manifest, error) {
 	data, err := os.ReadFile(signature)
 	if err != nil {
 		return Manifest{}, err
 	}
-	m, err := Verify(public, data)
+	m, err := VerifyAny(keys, data)
 	if err != nil {
 		return Manifest{}, err
 	}

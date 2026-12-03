@@ -24,6 +24,7 @@ message Cluster {
     repeated string announce = 2;
     string acme_thumbprint = 3;
     repeated string wildcard_domains = 4;
+    repeated string ssh_authorized_keys = 5;
 }
 
 message Service {
@@ -66,6 +67,7 @@ message Containers {
 message Release {
     string public_key = 1;
     uint32 port = 2;
+    repeated string public_keys = 3;
 }
 
 message NodeMesh {

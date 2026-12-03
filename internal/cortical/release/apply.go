@@ -13,18 +13,29 @@ import (
 )
 
 type Applier struct {
-	Dir       Dir
-	PublicKey ed25519.PublicKey
-	Installed string
-	Run       func(ctx context.Context, name string, args ...string) error
-	Logger    *slog.Logger
-	Now       func() time.Time
+	Dir        Dir
+	PublicKey  ed25519.PublicKey
+	PublicKeys []ed25519.PublicKey
+	Installed  string
+	Run        func(ctx context.Context, name string, args ...string) error
+	Logger     *slog.Logger
+	Now        func() time.Time
+}
+
+func (a *Applier) keys() []ed25519.PublicKey {
+	if len(a.PublicKeys) > 0 {
+		return a.PublicKeys
+	}
+	if len(a.PublicKey) > 0 {
+		return []ed25519.PublicKey{a.PublicKey}
+	}
+	return nil
 }
 
 var ErrNotNewer = errors.New("release is not newer than the one installed")
 
 func (a *Applier) Apply(ctx context.Context, bundle, signature string, hold bool) (Manifest, error) {
-	m, err := VerifyFiles(a.PublicKey, bundle, signature)
+	m, err := VerifyFilesAny(a.keys(), bundle, signature)
 	if err != nil {
 		return Manifest{}, err
 	}
@@ -109,7 +120,7 @@ func (a *Applier) ApplyPending(ctx context.Context, delay time.Duration) error {
 	if !fileExists(signature) || !fileExists(bundle) {
 		return nil
 	}
-	m, err := VerifyFiles(a.PublicKey, bundle, signature)
+	m, err := VerifyFilesAny(a.keys(), bundle, signature)
 	if err != nil {
 		return fmt.Errorf("pending release: %w", err)
 	}

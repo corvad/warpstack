@@ -17,25 +17,27 @@ import (
 )
 
 const (
-	BinaryPath     = "/usr/local/bin/corticald"
-	ConfigDir      = "/etc/warpstack"
-	NodeConfigPath = ConfigDir + "/node.txtpb"
-	SecretsPath    = ConfigDir + "/secrets"
-	StateDir       = "/var/lib/warpstack"
-	ZoneDir        = StateDir + "/zones"
-	pendingPath    = StateDir + "/restart-pending"
-	WebDir         = StateDir + "/www"
-	ReleaseDir     = StateDir + "/release"
-	GeoDir         = StateDir + "/geoip"
-	NTPStateDir    = StateDir + "/ntp"
-	STUNStateDir   = StateDir + "/stun"
-	PrintDir       = StateDir + "/daemons"
-	TLSDir         = ConfigDir + "/tls"
-	unitDir        = "/etc/systemd/system"
-	chronyConfPath = "/etc/chrony.conf"
-	MeshKeyPath    = "/etc/warpstack/mesh.key"
-	meshIPSet      = "warpstack-mesh"
-	meshZone       = "warpstack-mesh"
+	BinaryPath         = "/usr/local/bin/corticald"
+	ConfigDir          = "/etc/warpstack"
+	NodeConfigPath     = ConfigDir + "/node.txtpb"
+	SecretsPath        = ConfigDir + "/secrets"
+	StateDir           = "/var/lib/warpstack"
+	ZoneDir            = StateDir + "/zones"
+	pendingPath        = StateDir + "/restart-pending"
+	WebDir             = StateDir + "/www"
+	ReleaseDir         = StateDir + "/release"
+	GeoDir             = StateDir + "/geoip"
+	NTPStateDir        = StateDir + "/ntp"
+	STUNStateDir       = StateDir + "/stun"
+	PrintDir           = StateDir + "/daemons"
+	TLSDir             = ConfigDir + "/tls"
+	unitDir            = "/etc/systemd/system"
+	chronyConfPath     = "/etc/chrony.conf"
+	AuthorizedKeysPath = ConfigDir + "/authorized_keys"
+	sshdDropinPath     = "/etc/ssh/sshd_config.d/99-warpstack-keys.conf"
+	MeshKeyPath        = "/etc/warpstack/mesh.key"
+	meshIPSet          = "warpstack-mesh"
+	meshZone           = "warpstack-mesh"
 )
 
 var unitOrder = []string{
@@ -684,6 +686,73 @@ func meshFirewall(fw commander, device string, port uint32, peers []netip.Addr, 
 		}
 	}
 	return nil
+}
+
+const sshdDropinContent = "Match User root\n    AuthorizedKeysFile .ssh/authorized_keys " + AuthorizedKeysPath + "\n"
+
+func authorizedKeys(keysPath, dropinPath string, keys []string, reload func() error) error {
+	var b strings.Builder
+	for _, k := range keys {
+		line := strings.TrimSpace(k)
+		if line != "" {
+			b.WriteString(line)
+			b.WriteByte('\n')
+		}
+	}
+	want := b.String()
+	if want == "" {
+		if err := os.Remove(keysPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("remove %s: %w", keysPath, err)
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(keysPath), 0o700); err != nil {
+		return fmt.Errorf("create %s: %w", filepath.Dir(keysPath), err)
+	}
+	if have, err := os.ReadFile(keysPath); err != nil || string(have) != want {
+		tmp, err := os.CreateTemp(filepath.Dir(keysPath), ".authorized_keys-*.tmp")
+		if err != nil {
+			return fmt.Errorf("create temp %s: %w", keysPath, err)
+		}
+		defer os.Remove(tmp.Name())
+		if err := tmp.Chmod(0o600); err != nil {
+			tmp.Close()
+			return fmt.Errorf("chmod %s: %w", keysPath, err)
+		}
+		if _, err := tmp.WriteString(want); err != nil {
+			tmp.Close()
+			return fmt.Errorf("write %s: %w", keysPath, err)
+		}
+		if err := tmp.Sync(); err != nil {
+			tmp.Close()
+			return fmt.Errorf("sync %s: %w", keysPath, err)
+		}
+		if err := tmp.Close(); err != nil {
+			return fmt.Errorf("close %s: %w", keysPath, err)
+		}
+		if err := os.Rename(tmp.Name(), keysPath); err != nil {
+			return fmt.Errorf("install %s: %w", keysPath, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Dir(dropinPath)); err != nil {
+		return nil
+	}
+	if have, err := os.ReadFile(dropinPath); err == nil && string(have) == sshdDropinContent {
+		return nil
+	}
+	if err := os.WriteFile(dropinPath, []byte(sshdDropinContent), 0o644); err != nil {
+		return fmt.Errorf("write %s: %w", dropinPath, err)
+	}
+	if reload != nil {
+		return reload()
+	}
+	return nil
+}
+
+func AuthorizedKeys(keys []string) error {
+	return authorizedKeys(AuthorizedKeysPath, sshdDropinPath, keys, func() error {
+		return run("systemctl", "reload", "sshd")
+	})
 }
 
 func MeshFirewall(device string, port uint32, peers []netip.Addr, inside []uint32) error {

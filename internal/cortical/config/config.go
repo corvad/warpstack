@@ -91,7 +91,34 @@ func validateCluster(c *warpstackv1.Cluster) ([]netip.Prefix, error) {
 			return nil, fmt.Errorf("wildcard_domains: %q must be a lowercase domain name, listed once", d)
 		}
 	}
+	seenKeys := make(map[string]bool, len(c.GetSshAuthorizedKeys()))
+	for _, k := range c.GetSshAuthorizedKeys() {
+		line := strings.TrimSpace(k)
+		if !ValidSSHAuthorizedKey(line) {
+			return nil, fmt.Errorf("ssh_authorized_keys: %q is not a valid SSH authorized_keys entry", k)
+		}
+		if seenKeys[line] {
+			return nil, fmt.Errorf("ssh_authorized_keys: duplicate entry")
+		}
+		seenKeys[line] = true
+	}
 	return prefixes, nil
+}
+
+func ValidSSHAuthorizedKey(line string) bool {
+	if line == "" || strings.ContainsAny(line, "\r\n") {
+		return false
+	}
+	fields := strings.Fields(line)
+	for i := 0; i+1 < len(fields); i++ {
+		switch fields[i] {
+		case "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+			"sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com":
+			raw, err := base64.StdEncoding.DecodeString(fields[i+1])
+			return err == nil && len(raw) >= 16
+		}
+	}
+	return false
 }
 
 func validThumbprint(s string) bool {
@@ -305,6 +332,27 @@ const (
 	DefaultMetricsPort = 7401
 )
 
+func ReleasePublicKeys(r *warpstackv1.Release) []string {
+	if r == nil {
+		return nil
+	}
+	var out []string
+	seen := make(map[string]bool)
+	add := func(s string) {
+		s = strings.TrimSpace(s)
+		if s == "" || seen[s] {
+			return
+		}
+		seen[s] = true
+		out = append(out, s)
+	}
+	add(r.GetPublicKey())
+	for _, k := range r.GetPublicKeys() {
+		add(k)
+	}
+	return out
+}
+
 func validateRelease(c *warpstackv1.ClusterConfig) error {
 	if !c.HasRelease() {
 		return nil
@@ -313,9 +361,15 @@ func validateRelease(c *warpstackv1.ClusterConfig) error {
 		return errors.New("release: needs a mesh section, releases travel over the mesh")
 	}
 	r := c.GetRelease()
-	key, err := base64.StdEncoding.DecodeString(r.GetPublicKey())
-	if err != nil || len(key) != ed25519.PublicKeySize {
+	keys := ReleasePublicKeys(r)
+	if len(keys) == 0 {
 		return errors.New("release: public_key must be a base64 Ed25519 public key")
+	}
+	for _, k := range keys {
+		raw, err := base64.StdEncoding.DecodeString(k)
+		if err != nil || len(raw) != ed25519.PublicKeySize {
+			return errors.New("release: public_key must be a base64 Ed25519 public key")
+		}
 	}
 	if r.GetPort() > 65535 {
 		return fmt.Errorf("release: port %d is out of range", r.GetPort())

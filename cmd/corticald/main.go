@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -164,18 +165,27 @@ func releaseCluster() (release.Cluster, error) {
 	if !node.HasRelease() || !node.HasMesh() {
 		return release.Cluster{}, errors.New("releases are not configured on this node")
 	}
-	key, err := release.ParsePublicKey(node.GetRelease().GetPublicKey())
-	if err != nil {
-		return release.Cluster{}, err
+	rawKeys := config.ReleasePublicKeys(node.GetRelease())
+	if len(rawKeys) == 0 {
+		return release.Cluster{}, errors.New("release has no trusted public keys")
+	}
+	keys := make([]ed25519.PublicKey, 0, len(rawKeys))
+	for _, raw := range rawKeys {
+		k, err := release.ParsePublicKey(raw)
+		if err != nil {
+			return release.Cluster{}, err
+		}
+		keys = append(keys, k)
 	}
 	addr, err := netip.ParseAddr(node.GetMesh().GetAddress())
 	if err != nil {
 		return release.Cluster{}, fmt.Errorf("mesh address %q: %w", node.GetMesh().GetAddress(), err)
 	}
 	c := release.Cluster{
-		Name:      node.GetName(),
-		Listen:    netip.AddrPortFrom(addr, uint16(node.GetRelease().GetPort())),
-		PublicKey: key,
+		Name:       node.GetName(),
+		Listen:     netip.AddrPortFrom(addr, uint16(node.GetRelease().GetPort())),
+		PublicKey:  keys[0],
+		PublicKeys: keys,
 	}
 	for _, p := range node.GetMesh().GetPeers() {
 		peer, err := netip.ParseAddr(p.GetAddress())
@@ -524,8 +534,8 @@ func runRelease(ctx context.Context, logger *slog.Logger, args []string) error {
 		if !cluster.HasRelease() {
 			return errors.New("the cluster config has no release section")
 		}
-		if cluster.GetRelease().GetPublicKey() != release.PublicOf(private) {
-			return errors.New("the release key does not match public_key in the cluster config")
+		if !slices.Contains(config.ReleasePublicKeys(cluster.GetRelease()), release.PublicOf(private)) {
+			return errors.New("the release key does not match any public_key in the cluster config")
 		}
 		shipped, err := secrets.Load(in.Secrets)
 		if err != nil {
@@ -571,7 +581,7 @@ func runRelease(ctx context.Context, logger *slog.Logger, args []string) error {
 		if err := dir.Prepare(); err != nil {
 			return err
 		}
-		a := &release.Applier{Dir: dir, PublicKey: c.PublicKey, Installed: install.BinaryPath, Run: passthrough, Logger: logger, Now: time.Now}
+		a := &release.Applier{Dir: dir, PublicKey: c.PublicKey, PublicKeys: c.PublicKeys, Installed: install.BinaryPath, Run: passthrough, Logger: logger, Now: time.Now}
 		if args[0] == "apply-pending" {
 			var delay time.Duration
 			if !*now {

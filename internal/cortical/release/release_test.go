@@ -107,6 +107,17 @@ func TestSignAndVerify(t *testing.T) {
 	if _, err := Verify(other, sig); err == nil {
 		t.Error("a signature verified against the wrong key")
 	}
+	private2, public2 := testKeys(t)
+	sig2 := Sign(private2, m)
+	if got, err := VerifyAny([]ed25519.PublicKey{public, public2}, sig); err != nil || got != m {
+		t.Fatalf("VerifyAny key1 = %+v, %v", got, err)
+	}
+	if got, err := VerifyAny([]ed25519.PublicKey{public, public2}, sig2); err != nil || got != m {
+		t.Fatalf("VerifyAny key2 = %+v, %v", got, err)
+	}
+	if _, err := VerifyAny([]ed25519.PublicKey{other}, sig2); err == nil {
+		t.Error("VerifyAny accepted signature from untrusted key")
+	}
 	tamper := map[string][]byte{
 		"version bumped":   bytes.Replace(sig, []byte("version 1796054400"), []byte("version 1796054401"), 1),
 		"checksum changed": bytes.Replace(sig, []byte("abab"), []byte("cdcd"), 1),
