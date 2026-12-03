@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"os"
 	"strings"
 	"testing"
 
@@ -87,5 +88,32 @@ func TestUnitPrints(t *testing.T) {
 	daemonPrints = ""
 	if len(unitPrints()) != 0 {
 		t.Error("a build without prints must report none")
+	}
+}
+
+func TestHostStatsParsers(t *testing.T) {
+	dir := t.TempDir()
+	statPath := dir + "/stat"
+	if err := os.WriteFile(statPath, []byte("cpu  1000 50 300 8000 20 10 400 15 0 0\ncpu0 1000 50 300 8000 20 10 400 15 0 0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cpu, ok := readCPUStat(statPath)
+	if !ok || cpu["user"] != 10.5 || cpu["system"] != 3.0 || cpu["idle"] != 80.0 || cpu["softirq"] != 4.0 || cpu["steal"] != 0.15 {
+		t.Fatalf("readCPUStat = %v, %v", cpu, ok)
+	}
+
+	netPath := dir + "/dev"
+	netContent := `Inter-|   Receive                                                |  Transmit
+ face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed
+    lo: 12345 100 0 0 0 0 0 0 12345 100 0 0 0 0 0 0
+enp1s0: 987654321 1000 0 0 0 0 0 0 123456789 900 0 0 0 0 0 0
+ warp0: 555 5 0 0 0 0 0 0 666 6 0 0 0 0 0 0
+`
+	if err := os.WriteFile(netPath, []byte(netContent), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	devs, ok := readNetDev(netPath)
+	if !ok || len(devs) != 2 || devs[0].Iface != "enp1s0" || devs[0].RxBytes != 987654321 || devs[0].TxBytes != 123456789 || devs[1].Iface != "warp0" {
+		t.Fatalf("readNetDev = %+v, %v", devs, ok)
 	}
 }

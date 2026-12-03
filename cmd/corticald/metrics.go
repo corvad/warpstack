@@ -24,6 +24,7 @@ import (
 	"github.com/corvad/warpstack/internal/cortical/metrics"
 	"github.com/corvad/warpstack/internal/cortical/netd"
 	"github.com/corvad/warpstack/internal/cortical/release"
+	"github.com/corvad/warpstack/internal/cortical/sysupdate"
 	warpstackv1 "github.com/corvad/warpstack/proto/warpstack/v1"
 )
 
@@ -75,6 +76,13 @@ var agentGauges = []gaugeSpec{
 	{metrics.KindGauge, "warpstack_conntrack_max", "Connections the kernel can track before it drops new ones.", nil},
 	{metrics.KindCounter, "warpstack_udp_receive_buffer_errors_total", "UDP datagrams dropped because a socket's receive buffer was full.", nil},
 	{metrics.KindCounter, "warpstack_udp_send_buffer_errors_total", "UDP datagrams dropped because a socket's send buffer was full.", nil},
+	{metrics.KindCounter, "warpstack_node_cpu_seconds_total", "Total CPU seconds spent in each mode.", []string{"mode"}},
+	{metrics.KindCounter, "warpstack_node_net_receive_bytes_total", "Total bytes received per network interface.", []string{"iface"}},
+	{metrics.KindCounter, "warpstack_node_net_transmit_bytes_total", "Total bytes transmitted per network interface.", []string{"iface"}},
+	{metrics.KindGauge, "warpstack_node_uptime_seconds", "System uptime in seconds.", nil},
+	{metrics.KindGauge, "warpstack_sysupdate_last_upgrade_timestamp_seconds", "Unix time of the last automated OS package upgrade, 0 if never.", nil},
+	{metrics.KindGauge, "warpstack_sysupdate_last_reboot_timestamp_seconds", "Unix time of the last automated weekly reboot, 0 if never.", nil},
+	{metrics.KindGauge, "warpstack_sysupdate_next_window_timestamp_seconds", "Unix time of the next scheduled weekly maintenance window.", nil},
 }
 
 func newExporter(logger *slog.Logger, bgp sessionLister, healthy func() bool) *exporter {
@@ -133,11 +141,46 @@ func (e *exporter) collect(ctx context.Context) map[string][]metrics.Sample {
 	if dropped, ok := conntrack.UDPSendErrors("/"); ok {
 		out["warpstack_udp_send_buffer_errors_total"] = one(float64(dropped))
 	}
+	if cpu, ok := readCPUStat("/proc/stat"); ok {
+		for _, mode := range []string{"user", "system", "idle", "iowait", "irq", "softirq", "steal"} {
+			add("warpstack_node_cpu_seconds_total", cpu[mode], mode)
+		}
+	}
+	if devs, ok := readNetDev("/proc/net/dev"); ok {
+		for _, d := range devs {
+			add("warpstack_node_net_receive_bytes_total", d.RxBytes, d.Iface)
+			add("warpstack_node_net_transmit_bytes_total", d.TxBytes, d.Iface)
+		}
+	}
+	if up, err := sysupdate.ProcUptime(); err == nil {
+		out["warpstack_node_uptime_seconds"] = one(up.Seconds())
+	}
+	suState := readSysupdateState(install.SysupdateStatePath)
+	var lastUpg, lastReb float64
+	if !suState.LastUpgrade.IsZero() {
+		lastUpg = float64(suState.LastUpgrade.Unix())
+	}
+	if !suState.LastReboot.IsZero() {
+		lastReb = float64(suState.LastReboot.Unix())
+	}
+	out["warpstack_sysupdate_last_upgrade_timestamp_seconds"] = one(lastUpg)
+	out["warpstack_sysupdate_last_reboot_timestamp_seconds"] = one(lastReb)
 	node, err := config.Load(install.NodeConfigPath)
 	if err != nil {
 		return out
 	}
 	add("warpstack_node_info", 1, node.GetName())
+	var peerNames []string
+	for _, p := range node.GetMesh().GetPeers() {
+		peerNames = append(peerNames, p.GetName())
+	}
+	now := time.Now().UTC()
+	slot, total := sysupdate.Slot(node.GetName(), peerNames)
+	winStart, winEnd, weekKey := sysupdate.Window(now, slot, total)
+	if suState.Week == weekKey || !now.Before(winEnd) {
+		winStart = winStart.Add(7 * 24 * time.Hour)
+	}
+	out["warpstack_sysupdate_next_window_timestamp_seconds"] = one(float64(winStart.Unix()))
 	if node.HasMesh() {
 		if peers, err := mesh.Status(ctx, mesh.Exec, mesh.Device, node.GetMesh()); err == nil {
 			for _, p := range peers {
