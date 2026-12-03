@@ -155,7 +155,7 @@ jobs {
       args: "-enableTCP6"
       args: "-promscrape.config=/etc/scrape.yml"
       args: "-memory.allowedBytes=512MiB"
-      args: "-search.maxConcurrentRequests=16"
+      args: "-search.maxConcurrentRequests=8"
       ports { name: "http" port: 8428 protocol: PROTOCOL_TCP }
       mounts { source: "data" target: "/storage" }
       files {
@@ -167,7 +167,7 @@ jobs {
           "  http_sd_configs:\n"
           "  - url: http://mesh.internal:7401/sd\n"
       }
-      resources { cpu_milli: 1500 mem_bytes: 1073741824 }
+      resources { cpu_milli: 2000 mem_bytes: 1073741824 }
       health { http { path: "/health" port: 8428 } interval_s: 30 failure_threshold: 6 }
     }
   }
