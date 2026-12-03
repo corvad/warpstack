@@ -18,7 +18,8 @@ var xdpELF []byte
 
 const (
 	xdpCfgSize        = 96
-	xdpStatsSize      = 32
+	xdpStatValueSize  = 8
+	xdpStatEntries    = 4
 	xdpSampleSize     = 32
 	xdpSampleSlots    = 1024
 	xdpSampleStride   = 16

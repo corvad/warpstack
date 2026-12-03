@@ -22,7 +22,7 @@ func TestParseBPFELF(t *testing.T) {
 		typ, keySize, valueSize, maxEntries uint32
 	}{
 		"cfg_map":        {2, 4, xdpCfgSize, 1},
-		"stats_map":      {6, 4, xdpStatsSize, 1},
+		"stats_map":      {6, 4, xdpStatValueSize, xdpStatEntries},
 		"rl_map":         {6, 4, 16, 65536},
 		"sample_map":     {2, 4, xdpSampleSize, xdpSampleSlots},
 		"sample_seq_map": {2, 4, 8, 1},

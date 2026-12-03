@@ -350,22 +350,30 @@ func possibleCPUs() (int, error) {
 	return parseCPUListCount(string(raw))
 }
 
-func (x *xdpFastPath) readStatsLocked() xdpStats {
-	buf := make([]byte, x.numCPU*xdpStatsSize)
+func (x *xdpFastPath) readStatLocked(statKey uint32) (uint64, bool) {
+	buf := make([]byte, x.numCPU*xdpStatValueSize)
 	key := new(uint32)
+	*key = statKey
 	if err := bpfLookupElem(x.statsFD, unsafe.Pointer(key), unsafe.Pointer(&buf[0])); err != nil {
-		return x.closedStats
+		return 0, false
 	}
-	var out xdpStats
+	var sum uint64
 	for cpu := range x.numCPU {
-		off := cpu * xdpStatsSize
-		out.requests += binary.LittleEndian.Uint64(buf[off:])
-		out.replies += binary.LittleEndian.Uint64(buf[off+8:])
-		out.limited += binary.LittleEndian.Uint64(buf[off+16:])
-		out.invalid += binary.LittleEndian.Uint64(buf[off+24:])
+		sum += binary.LittleEndian.Uint64(buf[cpu*xdpStatValueSize:])
 	}
 	runtime.KeepAlive(buf)
-	return out
+	return sum, true
+}
+
+func (x *xdpFastPath) readStatsLocked() xdpStats {
+	reqs, ok0 := x.readStatLocked(0)
+	reps, ok1 := x.readStatLocked(1)
+	lim, ok2 := x.readStatLocked(2)
+	inv, ok3 := x.readStatLocked(3)
+	if !ok0 || !ok1 || !ok2 || !ok3 {
+		return x.closedStats
+	}
+	return xdpStats{requests: reqs, replies: reps, limited: lim, invalid: inv}
 }
 
 func (x *xdpFastPath) Close() {
