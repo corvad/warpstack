@@ -49,6 +49,8 @@ services {
   name: "http"
   addresses: "23.165.68.3"
   addresses: "2602:81e:e000::3"
+  addresses: "23.165.68.44"
+  addresses: "2602:81e:e000::44"
 }
 services {
   name: "ntp"
@@ -262,3 +264,4 @@ jobs {
 placements { job_id: "store" nodes: "dfw" }
 placements { job_id: "grafana" nodes: "dfw" }
 placements { job_id: "pomerium" nodes: "dfw" }
+web_sites { host: "corvaglia.dev" public_keys: "ClTflHMVXm6VxORh0Rxc7PXL2jSBQxZQNyC8tXQpfGM=" }

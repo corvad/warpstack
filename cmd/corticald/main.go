@@ -44,7 +44,7 @@ import (
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: corticald <run|bgpd|dnsd|httpd|ntpd|stund|roughtime|ntpcheck|mesh|gossipd|release|certs|jobs|selfcheck|sysupdate|join> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: corticald <run|bgpd|dnsd|httpd|ntpd|stund|roughtime|ntpcheck|mesh|gossipd|release|certs|jobs|selfcheck|site|sysupdate|join> [flags]")
 	os.Exit(2)
 }
 
@@ -86,6 +86,8 @@ func main() {
 		err = runJobs(ctx, os.Args[2:])
 	case "selfcheck":
 		err = runSelfcheck(ctx, os.Args[2:])
+	case "site":
+		err = runSite(ctx, logger, os.Args[2:])
 	case "sysupdate":
 		err = runSysupdate(ctx, logger, os.Args[2:])
 	case "join":
@@ -209,6 +211,7 @@ func runGossip(ctx context.Context, logger *slog.Logger) error {
 		Logger:  logger,
 		Client:  release.NewClient(),
 		Certs:   certStore(),
+		Sites:   siteGossipAdapter{siteStore()},
 	}
 	return g.Run(ctx)
 }

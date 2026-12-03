@@ -22,6 +22,7 @@ type Config struct {
 	ACMEThumbprint string
 	Version        func() string
 	Backends       map[string][]string
+	SiteDeploy     http.Handler
 }
 
 func newServer(handler http.Handler, logger *slog.Logger) *http.Server {

@@ -30,6 +30,7 @@ type state struct {
 	sites     map[string]http.Handler
 	redirects map[string]string
 	proxies   map[string]http.Handler
+	deploys   map[string]bool
 	certs     map[string]*tls.Certificate
 	version   string
 }
@@ -153,7 +154,7 @@ func (h *Handler) counted(scheme string, plain bool) http.Handler {
 		h.serve(rec, r, plain)
 		st := h.state.Load()
 		host := hostOf(r.Host)
-		if _, redirected := st.redirects[host]; st.sites[host] == nil && st.proxies[host] == nil && !redirected {
+		if _, redirected := st.redirects[host]; st.sites[host] == nil && st.proxies[host] == nil && !redirected && !st.deploys[host] {
 			host = "unknown"
 		}
 		if rec.code == 0 {
@@ -198,6 +199,11 @@ func (h *Handler) Reload() error {
 		CloseSites(roots)
 		return err
 	}
+	deploys, err := LoadDeploys(roots)
+	if err != nil {
+		CloseSites(roots)
+		return err
+	}
 	certs, err := LoadCerts(h.cfg.TLSDir)
 	if err != nil {
 		CloseSites(roots)
@@ -212,6 +218,10 @@ func (h *Handler) Reload() error {
 	statsByUp := make(map[Upstream]sharedStats)
 	for host, root := range roots {
 		if _, ok := redirects[host]; ok {
+			root.Close()
+			continue
+		}
+		if deploys[host] {
 			root.Close()
 			continue
 		}
@@ -240,7 +250,7 @@ func (h *Handler) Reload() error {
 	if h.cfg.Version != nil {
 		version = h.cfg.Version()
 	}
-	h.state.Store(&state{sites: sites, redirects: redirects, proxies: proxies, certs: certs, version: version})
+	h.state.Store(&state{sites: sites, redirects: redirects, proxies: proxies, deploys: deploys, certs: certs, version: version})
 	h.logger.Info("sites loaded", "sites", len(sites), "redirects", len(redirects), "proxies", len(proxies), "certificates", len(certs))
 	return nil
 }
@@ -315,8 +325,9 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, plain bool) {
 	host := hostOf(r.Host)
 	site := st.sites[host]
 	proxied := st.proxies[host]
+	deploy := st.deploys[host]
 	target, redirected := st.redirects[host]
-	if site == nil && proxied == nil && !redirected {
+	if site == nil && proxied == nil && !redirected && !deploy {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
@@ -334,6 +345,17 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, plain bool) {
 	}
 	if plain && st.cert(host) != nil {
 		http.Redirect(w, r, "https://"+host+r.URL.RequestURI(), http.StatusPermanentRedirect)
+		return
+	}
+	if deploy {
+		if plain || h.cfg.SiteDeploy == nil {
+			http.Error(w, "site deploy requires HTTPS", http.StatusServiceUnavailable)
+			return
+		}
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(proxyRequest))
+		_ = rc.SetWriteDeadline(time.Now().Add(proxyRequest))
+		h.cfg.SiteDeploy.ServeHTTP(w, r)
 		return
 	}
 	if proxied != nil {

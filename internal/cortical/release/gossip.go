@@ -25,6 +25,7 @@ const (
 	bundlePath    = "/v1/release/bundle"
 	signaturePath = "/v1/release/signature"
 	certsPath     = "/v1/certs/"
+	sitesPath     = "/v1/sites/"
 	challengePath = "/v1/challenge"
 	chainName     = "fullchain.pem"
 	keyName       = "privkey.pem"
@@ -66,6 +67,19 @@ type CertStore interface {
 	StageChallenge(c Challenge) error
 }
 
+type SiteInfo struct {
+	Host    string `json:"host"`
+	Version int64  `json:"version"`
+	SHA256  string `json:"sha256,omitempty"`
+}
+
+type SiteStore interface {
+	ListSites() ([]SiteInfo, error)
+	SiteBundlePath(host string) string
+	SiteSigPath(host string) string
+	StageSite(host string, sig []byte, body io.Reader) error
+}
+
 type Info struct {
 	Name    string     `json:"name"`
 	Version int64      `json:"version"`
@@ -73,6 +87,7 @@ type Info struct {
 	Healthy bool       `json:"healthy"`
 	Note    string     `json:"note,omitempty"`
 	Certs   []CertInfo `json:"certs,omitempty"`
+	Sites   []SiteInfo `json:"sites,omitempty"`
 }
 
 type Cluster struct {
@@ -101,6 +116,7 @@ type Gossip struct {
 	Logger  *slog.Logger
 	Client  *http.Client
 	Certs   CertStore
+	Sites   SiteStore
 }
 
 func NewClient() *http.Client {
@@ -127,8 +143,26 @@ func (g *Gossip) Handler(name string) http.Handler {
 		if g.Certs != nil {
 			info.Certs, _ = g.Certs.List()
 		}
+		if g.Sites != nil {
+			info.Sites, _ = g.Sites.ListSites()
+		}
 		w.Header().Set("Content-Type", "application/json")
 		json.NewEncoder(w).Encode(info)
+	})
+	mux.HandleFunc("GET "+sitesPath+"{host}/{file}", func(w http.ResponseWriter, r *http.Request) {
+		if g.Sites == nil {
+			http.NotFound(w, r)
+			return
+		}
+		host := r.PathValue("host")
+		switch r.PathValue("file") {
+		case "signature":
+			http.ServeFile(w, r, g.Sites.SiteSigPath(host))
+		case "bundle":
+			http.ServeFile(w, r, g.Sites.SiteBundlePath(host))
+		default:
+			http.NotFound(w, r)
+		}
 	})
 	mux.HandleFunc("GET "+certsPath+"{host}/{file}", func(w http.ResponseWriter, r *http.Request) {
 		if g.Certs == nil {
@@ -350,6 +384,41 @@ func (g *Gossip) syncCerts(ctx context.Context, peer Peer, port uint16, offered 
 	}
 }
 
+func (g *Gossip) syncSites(ctx context.Context, peer Peer, port uint16, offered []SiteInfo) {
+	if g.Sites == nil || len(offered) == 0 {
+		return
+	}
+	mine, err := g.Sites.ListSites()
+	if err != nil {
+		return
+	}
+	have := make(map[string]int64, len(mine))
+	for _, s := range mine {
+		have[s.Host] = s.Version
+	}
+	for _, s := range offered {
+		current, configured := have[s.Host]
+		if !configured || s.Version <= current {
+			continue
+		}
+		sig, err := g.fetchSmall(ctx, peer.Addr, port, sitesPath+s.Host+"/signature")
+		if err != nil {
+			continue
+		}
+		resp, err := g.get(ctx, peer.Addr, port, sitesPath+s.Host+"/bundle")
+		if err != nil {
+			continue
+		}
+		err = g.Sites.StageSite(s.Host, sig, resp.Body)
+		resp.Body.Close()
+		if err != nil {
+			g.Logger.Warn("refused a site bundle offered by a peer", "peer", peer.Name, "host", s.Host, "version", s.Version, "error", err)
+			continue
+		}
+		g.Logger.Info("newer site bundle fetched, handing it to the apply unit", "host", s.Host, "version", s.Version, "from", peer.Name)
+	}
+}
+
 func (g *Gossip) RoundOnce(ctx context.Context) error {
 	c, err := g.Cluster()
 	if err != nil {
@@ -371,6 +440,7 @@ func (g *Gossip) RoundOnce(ctx context.Context) error {
 			continue
 		}
 		g.syncCerts(ctx, p, p.port(c.Listen.Port()), info.Certs)
+		g.syncSites(ctx, p, p.port(c.Listen.Port()), info.Sites)
 		if busy || info.Version <= state.Version || info.Held || !info.Healthy || info.Version == state.FailedVersion {
 			continue
 		}

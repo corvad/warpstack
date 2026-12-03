@@ -1,11 +1,13 @@
 $TTL 3600
-@  IN SOA  ns1.as401144.net. hostmaster.as401144.net. 2026120201 3600 600 1209600 300
+@  IN SOA  ns1.as401144.net. hostmaster.as401144.net. 2026120301 3600 600 1209600 300
 @  IN NS   ns1.as401144.net.
 @  IN NS   ns2.as401144.net.
 @  IN A    23.165.68.3
 @  IN AAAA 2602:81e:e000::3
 time    IN A    23.165.68.42
 time    IN AAAA 2602:81e:e000::42
+deploy  IN A    23.165.68.44
+deploy  IN AAAA 2602:81e:e000::44
 grafana IN CNAME corvaglianetworks.com.
 authenticate IN CNAME corvaglianetworks.com.
 stun.corvaglianetworks.com. 3600 IN CNAME time.corvaglianetworks.com.

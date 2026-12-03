@@ -51,5 +51,6 @@ func runHTTP(ctx context.Context, logger *slog.Logger) error {
 		Version:        siteVersion,
 		ACMEThumbprint: node.GetCluster().GetAcmeThumbprint(),
 		Backends:       backends,
+		SiteDeploy:     siteStore().DeployHandler(),
 	})
 }

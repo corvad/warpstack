@@ -80,6 +80,25 @@ func TestInstallWebReplacesTree(t *testing.T) {
 	}
 }
 
+func TestInstallWebPreservesExternalSites(t *testing.T) {
+	src := filepath.Join(t.TempDir(), "www")
+	dst := filepath.Join(t.TempDir(), "www")
+	put(t, filepath.Join(dst, "corvaglia.dev", "index.html"), "external")
+	put(t, filepath.Join(dst, "stale.example", "index.html"), "gone")
+	put(t, filepath.Join(src, "corvaglianetworks.com", "index.html"), "main")
+
+	if _, err := installWeb(src, dst, "corvaglia.dev"); err != nil {
+		t.Fatalf("installWeb: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(dst, "corvaglia.dev", "index.html"))
+	if err != nil || string(got) != "external" {
+		t.Fatalf("external site was not preserved: %q, %v", got, err)
+	}
+	if _, err := os.Stat(filepath.Join(dst, "stale.example")); err == nil {
+		t.Error("unlisted stale site should still be removed")
+	}
+}
+
 func TestInstallWebKeepsOldTreeOnInvalidInput(t *testing.T) {
 	src := filepath.Join(t.TempDir(), "www")
 	dst := filepath.Join(t.TempDir(), "www")

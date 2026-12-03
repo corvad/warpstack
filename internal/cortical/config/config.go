@@ -56,6 +56,9 @@ func Validate(c *warpstackv1.ClusterConfig) error {
 	if err := validateRelease(c); err != nil {
 		return err
 	}
+	if err := validateWebSites(c); err != nil {
+		return err
+	}
 	return validateJobs(c)
 }
 
@@ -373,6 +376,30 @@ func validateRelease(c *warpstackv1.ClusterConfig) error {
 	}
 	if r.GetPort() > 65535 {
 		return fmt.Errorf("release: port %d is out of range", r.GetPort())
+	}
+	return nil
+}
+
+func validateWebSites(c *warpstackv1.ClusterConfig) error {
+	seen := make(map[string]bool, len(c.GetWebSites()))
+	for _, ws := range c.GetWebSites() {
+		host := ws.GetHost()
+		if host == "" || host != strings.ToLower(host) || strings.ContainsAny(host, "/\\ ") || !validTimeServer(host) {
+			return fmt.Errorf("web_sites: invalid host %q", host)
+		}
+		if seen[host] {
+			return fmt.Errorf("web_sites: duplicate host %q", host)
+		}
+		seen[host] = true
+		if len(ws.GetPublicKeys()) == 0 {
+			return fmt.Errorf("web_sites %q: at least one Ed25519 public_key is required", host)
+		}
+		for _, k := range ws.GetPublicKeys() {
+			raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(k))
+			if err != nil || len(raw) != ed25519.PublicKeySize {
+				return fmt.Errorf("web_sites %q: public_key must be a base64 Ed25519 public key", host)
+			}
+		}
 	}
 	return nil
 }

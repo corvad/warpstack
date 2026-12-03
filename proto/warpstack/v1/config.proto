@@ -17,6 +17,12 @@ message ClusterConfig {
     repeated Job jobs = 8;
     repeated Placement placements = 9;
     Containers containers = 10;
+    repeated WebSite web_sites = 11;
+}
+
+message WebSite {
+    string host = 1;
+    repeated string public_keys = 2;
 }
 
 message Cluster {
@@ -102,6 +108,7 @@ message NodeConfig {
     repeated Job jobs = 14;
     Containers containers = 15;
     repeated JobEndpoint job_endpoints = 16;
+    repeated WebSite web_sites = 17;
 }
 
 message JobEndpoint {

@@ -315,7 +315,11 @@ func Run(ctx context.Context, opts Options, secretsIn io.Reader) error {
 	_, staleErr := os.Stat(install.WebDir + oldSuffix)
 	webSwapped := staleErr == nil
 	if opts.WWW != "" {
-		swapped, err := installWeb(opts.WWW, install.WebDir)
+		var external []string
+		for _, ws := range cluster.GetWebSites() {
+			external = append(external, ws.GetHost())
+		}
+		swapped, err := installWeb(opts.WWW, install.WebDir, external...)
 		if err != nil {
 			return err
 		}

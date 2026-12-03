@@ -86,6 +86,9 @@ func FromCluster(c *warpstackv1.ClusterConfig, provider string, d Discovered) (*
 		}
 		n.SetRelease(r)
 	}
+	if len(c.GetWebSites()) > 0 {
+		n.SetWebSites(c.GetWebSites())
+	}
 	return n, nil
 }
 

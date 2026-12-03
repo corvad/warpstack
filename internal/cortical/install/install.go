@@ -51,6 +51,7 @@ var unitOrder = []string{
 	"warpstack-apply.path",
 	"warpstack-certs.path",
 	"warpstack-certs.timer",
+	"warpstack-sites.path",
 	"warpstack-sysupdate.timer",
 	"corticald.service",
 }
@@ -96,6 +97,7 @@ RestartSec=2
 NoNewPrivileges=yes
 CapabilityBoundingSet=CAP_NET_BIND_SERVICE
 ProtectSystem=strict
+ReadWritePaths=/var/lib/warpstack/release/sites-staging /var/lib/warpstack/release/inbox
 ProtectHome=yes
 PrivateTmp=yes
 PrivateDevices=yes
@@ -196,6 +198,23 @@ Description=warpstack certificate install
 Type=oneshot
 ExecStart=/usr/local/bin/corticald certs apply-pending
 `,
+	"warpstack-sites.path": `[Unit]
+Description=warpstack external site inbox
+
+[Path]
+PathExists=/var/lib/warpstack/release/inbox/sites.ready
+Unit=warpstack-sites-apply.service
+
+[Install]
+WantedBy=multi-user.target
+`,
+	"warpstack-sites-apply.service": `[Unit]
+Description=warpstack external site install
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/corticald site apply-pending
+`,
 	"warpstack-certs.timer": `[Unit]
 Description=warpstack certificate renewal check
 
@@ -281,6 +300,11 @@ func Dirs() error {
 	}
 	if err := os.MkdirAll(filepath.Join(ReleaseDir, "inbox"), 0o700); err != nil {
 		return fmt.Errorf("create %s: %w", ReleaseDir, err)
+	}
+	for _, sub := range []string{"sites", "sites-staging"} {
+		if err := os.MkdirAll(filepath.Join(ReleaseDir, sub), 0o755); err != nil {
+			return fmt.Errorf("create %s/%s: %w", ReleaseDir, sub, err)
+		}
 	}
 	return nil
 }

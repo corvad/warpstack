@@ -159,8 +159,23 @@ func replaceTree(src, dst string, dirMode, fileMode fs.FileMode, keepOld bool, c
 
 const oldSuffix = ".old"
 
-func installWeb(src, dst string) (bool, error) {
+func installWeb(src, dst string, preserve ...string) (bool, error) {
 	swapped, err := replaceTree(src, dst, 0o755, 0o644, true, func(staged string) error {
+		for _, host := range preserve {
+			if host == "" {
+				continue
+			}
+			stagedHost := filepath.Join(staged, host)
+			if _, err := os.Stat(stagedHost); err == nil {
+				continue
+			}
+			existingHost := filepath.Join(dst, host)
+			if info, err := os.Stat(existingHost); err == nil && info.IsDir() {
+				if err := copyTree(existingHost, stagedHost, 0o755, 0o644); err != nil {
+					return fmt.Errorf("preserve external site %s: %w", host, err)
+				}
+			}
+		}
 		roots, err := httpd.LoadSites(staged)
 		if err != nil {
 			return err

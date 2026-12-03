@@ -20,6 +20,7 @@ const (
 	KeyFile      = "privkey.pem"
 	RedirectFile = "_redirect"
 	ProxyFile    = "_proxy"
+	DeployFile   = "_deploy"
 )
 
 type Upstream struct {
@@ -91,6 +92,22 @@ func CloseSites(roots map[string]*os.Root) {
 	for _, root := range roots {
 		root.Close()
 	}
+}
+
+func LoadDeploys(roots map[string]*os.Root) (map[string]bool, error) {
+	deploys := make(map[string]bool)
+	for host, root := range roots {
+		f, err := root.Open(DeployFile)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("deploy marker for %s: %w", host, err)
+		}
+		f.Close()
+		deploys[host] = true
+	}
+	return deploys, nil
 }
 
 func LoadRedirects(roots map[string]*os.Root) (map[string]string, error) {
