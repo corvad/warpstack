@@ -31,6 +31,7 @@ type state struct {
 	redirects map[string]string
 	proxies   map[string]http.Handler
 	certs     map[string]*tls.Certificate
+	version   string
 }
 
 func (s *state) cert(host string) *tls.Certificate {
@@ -225,7 +226,11 @@ func (h *Handler) Reload() error {
 			h.logger.Warn("certificate expires soon", "host", host, "not_after", cert.Leaf.NotAfter)
 		}
 	}
-	h.state.Store(&state{sites: sites, redirects: redirects, proxies: proxies, certs: certs})
+	var version string
+	if h.cfg.Version != nil {
+		version = h.cfg.Version()
+	}
+	h.state.Store(&state{sites: sites, redirects: redirects, proxies: proxies, certs: certs, version: version})
 	h.logger.Info("sites loaded", "sites", len(sites), "redirects", len(redirects), "proxies", len(proxies), "certificates", len(certs))
 	return nil
 }
@@ -262,9 +267,10 @@ func challengeToken(urlPath string) (string, bool) {
 }
 
 type timeBody struct {
-	Site string  `json:"site"`
-	Recv float64 `json:"recv"`
-	Xmit float64 `json:"xmit"`
+	Site    string  `json:"site"`
+	Version string  `json:"version,omitempty"`
+	Recv    float64 `json:"recv"`
+	Xmit    float64 `json:"xmit"`
 }
 
 func unixMillis(t time.Time) float64 {
@@ -279,19 +285,23 @@ func (h *Handler) serveTime(w http.ResponseWriter, r *http.Request, received tim
 		return
 	}
 	body, _ := json.Marshal(timeBody{
-		Site: h.cfg.NodeName,
-		Recv: unixMillis(received),
-		Xmit: unixMillis(time.Now()),
+		Site:    h.cfg.NodeName,
+		Version: h.state.Load().version,
+		Recv:    unixMillis(received),
+		Xmit:    unixMillis(time.Now()),
 	})
 	w.Write(body)
 }
 
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request, plain bool) {
 	received := time.Now()
+	st := h.state.Load()
 	header := w.Header()
 	header.Set("Server", "warpstack")
 	header.Set("X-Served-By", h.cfg.NodeName)
-	st := h.state.Load()
+	if st.version != "" {
+		header.Set("X-Release", st.version)
+	}
 	host := hostOf(r.Host)
 	site := st.sites[host]
 	proxied := st.proxies[host]

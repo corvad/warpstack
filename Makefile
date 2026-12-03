@@ -34,11 +34,11 @@ proto: proto-deps
 
 .PHONY: build
 build:
-	go build -o bin/corticald ./cmd/corticald
+	go build -ldflags "-X main.buildVersion=$$(git rev-parse --short=6 HEAD)" -o bin/corticald ./cmd/corticald
 
 .PHONY: linux
 linux:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.daemonPrints=$$(go run ./cmd/corticald release fingerprints)" -o bin/corticald-linux-amd64 ./cmd/corticald
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags "-s -w -X main.buildVersion=$$(git rev-parse --short=6 HEAD) -X main.daemonPrints=$$(go run ./cmd/corticald release fingerprints)" -o bin/corticald-linux-amd64 ./cmd/corticald
 
 .PHONY: deploy
 deploy: linux

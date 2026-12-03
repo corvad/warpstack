@@ -198,7 +198,7 @@ footer {
             </svg>
             <h1>Corvaglia Networks</h1>
         </div>
-        <nav><ul><li><a href="https://corvaglianetworks.com/" aria-current="page">Home</a></li><li><a href="https://time.corvaglianetworks.com/">Time</a></li><li><a href="https://stun.corvaglianetworks.com/">STUN</a></li><li><a href="https://corvaglianetworks.com/metrics/">Metrics</a></li></ul></nav>
+        <nav><ul><li><a href="https://corvaglianetworks.com/" aria-current="page">Home</a></li><li><a href="https://time.corvaglianetworks.com/">Time</a></li><li><a href="https://stun.corvaglianetworks.com/">STUN</a></li><li><a href="https://corvaglianetworks.com/metrics/">Metrics</a></li><li><a href="https://corvaglianetworks.com/privacy/">Privacy</a></li></ul></nav>
     </header>
     <p class="asn">AS401144</p>
     <figure>
@@ -254,13 +254,17 @@ footer {
 
     <footer>
         <span><a href="https://www.peeringdb.com/asn/401144">PeeringDB</a> &nbsp; <a href="https://bgp.tools/as/401144">bgp.tools</a></span>
-        <span>Operated by <a href="https://corvaglia.dev/">David Corvaglia</a> · <a href="https://corvaglianetworks.com/privacy/">Privacy</a></span>
+        <span>Operated by <a href="https://corvaglia.dev/">David Corvaglia</a></span>
     </footer>
+    <p id="edge" style="margin:0.25rem 0 1.5rem;font:0.75rem 'Google Sans Code',monospace;color:#777;"></p>
 </main>
 <script>
 "use strict";
 fetch("/api/time", { method: "HEAD", cache: "no-store" }).then((res) => {
     const raw = (res.headers.get("X-Served-By") || "").trim().toLowerCase();
+    const ver = (res.headers.get("X-Release") || "").trim();
+    const edge = document.getElementById("edge");
+    if (edge && raw) edge.textContent = ver ? raw + " · " + ver : raw;
     const key = raw === "nrt" ? "tyo" : raw;
     const dot = key && document.querySelector(`.pop[data-site="${CSS.escape(key)}"]`);
     if (dot) {

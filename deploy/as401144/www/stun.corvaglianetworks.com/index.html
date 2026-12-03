@@ -205,7 +205,7 @@ nav ul {
             </svg>
             <h1>Corvaglia Networks</h1>
         </div>
-        <nav><ul><li><a href="https://corvaglianetworks.com/">Home</a></li><li><a href="https://time.corvaglianetworks.com/">Time</a></li><li><a href="https://stun.corvaglianetworks.com/" aria-current="page">STUN</a></li><li><a href="https://corvaglianetworks.com/metrics/">Metrics</a></li></ul></nav>
+        <nav><ul><li><a href="https://corvaglianetworks.com/">Home</a></li><li><a href="https://time.corvaglianetworks.com/">Time</a></li><li><a href="https://stun.corvaglianetworks.com/" aria-current="page">STUN</a></li><li><a href="https://corvaglianetworks.com/metrics/">Metrics</a></li><li><a href="https://corvaglianetworks.com/privacy/">Privacy</a></li></ul></nav>
     </header>
 
     <p class="big">stun:stun.corvaglianetworks.com<wbr>:3478</p>
@@ -222,9 +222,18 @@ nav ul {
 
     <footer>
         <span>Operated by <a href="https://corvaglianetworks.com/">Corvaglia Networks</a>, AS401144</span>
-        <span><a href="https://corvaglianetworks.com/privacy/">No Client Logs Kept</a></span>
+        <span id="edge" style="font:0.8rem 'Google Sans Code',monospace;color:#777;"></span>
     </footer>
 </main>
+<script>
+"use strict";
+fetch("/api/time", { method: "HEAD", cache: "no-store" }).then((res) => {
+    const raw = (res.headers.get("X-Served-By") || "").trim().toLowerCase();
+    const ver = (res.headers.get("X-Release") || "").trim();
+    const edge = document.getElementById("edge");
+    if (edge && raw) edge.textContent = ver ? raw + " · " + ver : raw;
+}).catch(() => {});
+</script>
 <script>
 "use strict";
 for (const pre of document.querySelectorAll(".copy pre")) {

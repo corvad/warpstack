@@ -20,6 +20,7 @@ type Config struct {
 	NodeName  string
 
 	ACMEThumbprint string
+	Version        func() string
 	Backends       map[string][]string
 }
 

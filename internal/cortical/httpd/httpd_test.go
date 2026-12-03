@@ -352,6 +352,32 @@ func TestReloadKeepsPreviousOnError(t *testing.T) {
 	}
 }
 
+func TestReleaseHeader(t *testing.T) {
+	web := filepath.Join(t.TempDir(), "www")
+	writeFile(t, filepath.Join(web, testHost, "index.html"), "<h1>home</h1>")
+	ver := "1796257116"
+	h, err := NewHandler(Config{WebDir: web, TLSDir: t.TempDir(), NodeName: "dfw", Version: func() string { return ver }}, quiet())
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := get(h.HTTP(), "HEAD", testHost, TimePath)
+	if w.Code != http.StatusOK || w.Header().Get("X-Served-By") != "dfw" || w.Header().Get("X-Release") != ver {
+		t.Fatalf("HEAD %s: code=%d served=%q release=%q", TimePath, w.Code, w.Header().Get("X-Served-By"), w.Header().Get("X-Release"))
+	}
+	g := get(h.HTTP(), "GET", testHost, TimePath)
+	var body timeBody
+	if err := json.Unmarshal(g.Body.Bytes(), &body); err != nil || body.Site != "dfw" || body.Version != ver {
+		t.Fatalf("GET %s: err=%v body=%+v", TimePath, err, body)
+	}
+	ver = "1796259999"
+	if err := h.Reload(); err != nil {
+		t.Fatal(err)
+	}
+	if got := get(h.HTTP(), "HEAD", testHost, TimePath).Header().Get("X-Release"); got != ver {
+		t.Errorf("after reload X-Release = %q, want %q", got, ver)
+	}
+}
+
 func TestTLSPolicy(t *testing.T) {
 	h, pool := newTestHandler(t, true)
 	httpLn, err := net.Listen("tcp", "127.0.0.1:0")
