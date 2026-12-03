@@ -112,7 +112,23 @@ nav ul {
     list-style: none;
     padding: 0;
     display: flex;
-    gap: 1rem;
+    flex-wrap: wrap;
+    gap: 0.4rem 1rem;
+}
+@media (max-width: 640px) {
+    body {
+        padding: 0 1rem;
+    }
+    .brand {
+        gap: 12px;
+        margin: 1rem 0 0.5rem;
+    }
+    .brand h1 {
+        font-size: 1.45rem;
+    }
+    .logo {
+        width: 52px;
+    }
 }
 .lede {
     margin: 0 0 6px;
