@@ -512,8 +512,8 @@ func runRelease(ctx context.Context, logger *slog.Logger, args []string) error {
 		if err := fs.Parse(args[1:]); err != nil {
 			return err
 		}
-		if in.ClusterDir == "" || in.Secrets == "" || *key == "" || *out == "" {
-			return errors.New("release build needs --cluster, --secrets, --key and --out")
+		if in.ClusterDir == "" || *key == "" || *out == "" {
+			return errors.New("release build needs --cluster, --key and --out")
 		}
 		keyData, err := os.ReadFile(*key)
 		if err != nil {
@@ -537,13 +537,15 @@ func runRelease(ctx context.Context, logger *slog.Logger, args []string) error {
 		if !slices.Contains(config.ReleasePublicKeys(cluster.GetRelease()), release.PublicOf(private)) {
 			return errors.New("the release key does not match any public_key in the cluster config")
 		}
-		shipped, err := secrets.Load(in.Secrets)
-		if err != nil {
-			return err
-		}
-		for _, ref := range config.JobSecrets(cluster) {
-			if _, ok := shipped[ref]; !ok {
-				return fmt.Errorf("a job needs the secret %q, which is not in %s", ref, in.Secrets)
+		if in.Secrets != "" {
+			shipped, err := secrets.Load(in.Secrets)
+			if err != nil {
+				return err
+			}
+			for _, ref := range config.JobSecrets(cluster) {
+				if _, ok := shipped[ref]; !ok {
+					return fmt.Errorf("a job needs the secret %q, which is not in %s", ref, in.Secrets)
+				}
 			}
 		}
 		bundle := filepath.Join(*out, "release.tar.gz")

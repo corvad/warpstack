@@ -42,7 +42,9 @@ type entry struct {
 func collect(in Input) ([]entry, error) {
 	entries := []entry{
 		{ConfigName, filepath.Join(in.ClusterDir, ConfigName), 0o644},
-		{SecretsName, in.Secrets, 0o600},
+	}
+	if in.Secrets != "" {
+		entries = append(entries, entry{SecretsName, in.Secrets, 0o600})
 	}
 	if in.Binary != "" {
 		entries = append(entries, entry{BinaryName, in.Binary, 0o755})

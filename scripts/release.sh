@@ -3,21 +3,33 @@ set -eu
 
 CLUSTER=${CLUSTER:-deploy/as401144}
 NODES=${NODES:-$CLUSTER/nodes.local}
+CANARY=${CANARY:-}
 BIN=${BIN:-bin/corticald-linux-amd64}
-SECRETS=${SECRETS:-secrets.local}
+SECRETS=${SECRETS-secrets.local}
 KEY=${KEY:-$CLUSTER/release.key}
 WAIT=${WAIT:-600s}
 SSH_OPTS="-o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=15"
 
-for f in "$NODES" "$BIN" "$SECRETS" "$KEY" "$CLUSTER/cluster.txtpb"; do
+for f in "$BIN" "$KEY" "$CLUSTER/cluster.txtpb"; do
   [ -f "$f" ] || { echo "release: missing $f" >&2; exit 1; }
 done
-canary=$(awk '!/^#/ && NF {print $1; exit}' "$NODES")
-[ -n "$canary" ] || { echo "release: no nodes in $NODES" >&2; exit 1; }
+if [ -n "$CANARY" ]; then
+  canary=$CANARY
+else
+  [ -f "$NODES" ] || { echo "release: missing $NODES (or set CANARY)" >&2; exit 1; }
+  canary=$(awk '!/^#/ && NF {print $1; exit}' "$NODES")
+fi
+[ -n "$canary" ] || { echo "release: no canary node" >&2; exit 1; }
+
+secrets_flag=""
+if [ -n "$SECRETS" ] && [ -f "$SECRETS" ]; then
+  secrets_flag="--secrets $SECRETS"
+fi
 
 out=$(mktemp -d "${TMPDIR:-/tmp}/warpstack-release.XXXXXX")
 trap 'rm -rf "$out"' EXIT
-version=$(go run ./cmd/corticald release build --cluster "$CLUSTER" --secrets "$SECRETS" --binary "$BIN" --key "$KEY" --out "$out")
+# shellcheck disable=SC2086
+version=$(go run ./cmd/corticald release build --cluster "$CLUSTER" $secrets_flag --binary "$BIN" --key "$KEY" --out "$out")
 echo "release $version, $(wc -c < "$out/release.tar.gz" | tr -d ' ') bytes, canary $canary"
 
 scp $SSH_OPTS -q "$out/release.tar.gz" "$out/release.sig" "root@$canary:/root/warpstack/"

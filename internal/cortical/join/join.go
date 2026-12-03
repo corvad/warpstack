@@ -53,9 +53,13 @@ func FromBundle(dir string) (Options, io.ReadCloser, error) {
 	if _, err := os.Stat(filepath.Join(dir, "mesh.local")); err == nil {
 		opts.Mesh = filepath.Join(dir, "mesh.local")
 	}
-	secretsFile, err := os.Open(filepath.Join(dir, "secrets"))
+	secretsPath := filepath.Join(dir, "secrets")
+	if _, err := os.Stat(secretsPath); errors.Is(err, os.ErrNotExist) {
+		secretsPath = install.SecretsPath
+	}
+	secretsFile, err := os.Open(secretsPath)
 	if err != nil {
-		return Options{}, nil, fmt.Errorf("release has no secrets: %w", err)
+		return Options{}, nil, fmt.Errorf("release has no secrets and %s is unavailable: %w", install.SecretsPath, err)
 	}
 	return opts, secretsFile, nil
 }
