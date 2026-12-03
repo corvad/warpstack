@@ -127,7 +127,8 @@ func bpfLoadXDP(insns []byte, license string) (int, error) {
 			end++
 		}
 		if end > 0 {
-			return -1, fmt.Errorf("bpf prog load: %w: %s", err, string(logBuf[:min(end, 1024)]))
+			start := max(0, end-1536)
+			return -1, fmt.Errorf("bpf prog load: %w: %s", err, string(logBuf[start:end]))
 		}
 		return -1, fmt.Errorf("bpf prog load: %w", err)
 	}

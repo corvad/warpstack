@@ -262,6 +262,187 @@ static __always_inline void fill_ntp_reply(__u8 *ntp, const struct ntp_cfg *cfg,
 	*(__u32 *)(ntp + 44) = ntp_frac;
 }
 
+static __always_inline int handle_v4(struct ethhdr *eth, void *data_end, const struct ntp_cfg *cfg, struct ntp_stats *st, __u64 mono_ns) {
+	struct iphdr *ip4 = (void *)(eth + 1);
+	if ((void *)(ip4 + 1) > data_end)
+		return XDP_PASS;
+	if ((ip4->ihl_version >> 4) != 4 || (ip4->ihl_version & 0x0f) != 5 || ip4->protocol != IPPROTO_UDP)
+		return XDP_PASS;
+	if (ip4->frag_off & bswap16(0x3fff))
+		return XDP_PASS;
+	if (ip4->tot_len != bswap16(76))
+		return XDP_PASS;
+	if (cfg->v4_addr == 0 || ip4->daddr != cfg->v4_addr)
+		return XDP_PASS;
+
+	struct udphdr *udp = (void *)(ip4 + 1);
+	if ((void *)(udp + 1) > data_end)
+		return XDP_PASS;
+	if (udp->dest != cfg->port || udp->len != bswap16(56))
+		return XDP_PASS;
+
+	__u8 *ntp = (__u8 *)(udp + 1);
+	if ((void *)(ntp + 48) > data_end)
+		return XDP_PASS;
+
+	__u8 first_octet = (__u8)(ip4->saddr & 0xff);
+	if ((eth->h_source[0] & 1) || ip4->saddr == ip4->daddr || first_octet == 0 || first_octet == 127 || first_octet >= 224)
+		return XDP_DROP;
+
+	__u8 ver = (ntp[0] >> 3) & 7;
+	__u8 mode = ntp[0] & 7;
+	if (mode != 3 && !(mode == 0 && ver == 1))
+		return XDP_PASS;
+
+	st->requests++;
+	if (ver < 1 || ver > 4 || udp->source == 0) {
+		st->invalid++;
+		return XDP_DROP;
+	}
+
+	__u64 rl_key = (__u64)bswap32(ip4->saddr);
+	if (!rate_allow(rl_key, cfg->rl_seed, mono_ns, cfg->rl_interval, cfg->rl_slack)) {
+		st->limited++;
+		return XDP_DROP;
+	}
+
+	if ((st->requests & (SAMPLE_STRIDE - 1)) == 0) {
+		__u32 src[4] = {ip4->saddr, 0, 0, 0};
+		record_sample(4, src);
+	}
+
+	__u64 tai_ns = bpf_ktime_get_tai_ns();
+	__s64 utc_signed = (__s64)tai_ns - cfg->tai_offset_ns;
+	if (utc_signed <= 0)
+		return XDP_PASS;
+
+	fill_ntp_reply(ntp, cfg, ver, ntp[2], (__u64)utc_signed);
+
+	__u8 tmp_mac[6];
+#pragma unroll
+	for (int i = 0; i < 6; i++) {
+		tmp_mac[i] = eth->h_dest[i];
+		eth->h_dest[i] = eth->h_source[i];
+		eth->h_source[i] = tmp_mac[i];
+	}
+
+	__u16 tmp_port = udp->source;
+	udp->source = udp->dest;
+	udp->dest = tmp_port;
+	udp->check = 0;
+
+	__u32 tmp_ip = ip4->saddr;
+	ip4->saddr = ip4->daddr;
+	ip4->daddr = tmp_ip;
+	ip4->ttl = 64;
+	ip4->check = 0;
+	ip4->check = csum_fold(sum16((const __u16 *)ip4, 10));
+
+	__u32 csum = (ip4->saddr & 0xffff) + (ip4->saddr >> 16) +
+	             (ip4->daddr & 0xffff) + (ip4->daddr >> 16);
+	csum += bswap16(IPPROTO_UDP);
+	csum += udp->len;
+	csum += sum16((const __u16 *)udp, 28);
+	__u16 uc = csum_fold(csum);
+	udp->check = uc ? uc : 0xffff;
+
+	st->replies++;
+	return XDP_TX;
+}
+
+static __always_inline int handle_v6(struct ethhdr *eth, void *data_end, const struct ntp_cfg *cfg, struct ntp_stats *st, __u64 mono_ns) {
+	struct ipv6hdr *ip6 = (void *)(eth + 1);
+	if ((void *)(ip6 + 1) > data_end)
+		return XDP_PASS;
+	if (((*(__u8 *)ip6) >> 4) != 6 || ip6->nexthdr != IPPROTO_UDP || !cfg->has_v6)
+		return XDP_PASS;
+	if (ip6->payload_len != bswap16(56))
+		return XDP_PASS;
+	if (ip6->daddr[0] != cfg->v6_addr[0] || ip6->daddr[1] != cfg->v6_addr[1] ||
+	    ip6->daddr[2] != cfg->v6_addr[2] || ip6->daddr[3] != cfg->v6_addr[3])
+		return XDP_PASS;
+
+	struct udphdr *udp = (void *)(ip6 + 1);
+	if ((void *)(udp + 1) > data_end)
+		return XDP_PASS;
+	if (udp->dest != cfg->port || udp->len != bswap16(56))
+		return XDP_PASS;
+
+	__u8 *ntp = (__u8 *)(udp + 1);
+	if ((void *)(ntp + 48) > data_end)
+		return XDP_PASS;
+
+	if ((eth->h_source[0] & 1) || ((ip6->saddr[0] & 0xff) == 0xff))
+		return XDP_DROP;
+	if (ip6->saddr[0] == ip6->daddr[0] && ip6->saddr[1] == ip6->daddr[1] &&
+	    ip6->saddr[2] == ip6->daddr[2] && ip6->saddr[3] == ip6->daddr[3])
+		return XDP_DROP;
+	if (ip6->saddr[0] == 0 && ip6->saddr[1] == 0 && ip6->saddr[2] == 0 &&
+	    (ip6->saddr[3] == 0 || ip6->saddr[3] == bswap32(1)))
+		return XDP_DROP;
+
+	__u8 ver = (ntp[0] >> 3) & 7;
+	__u8 mode = ntp[0] & 7;
+	if (mode != 3 && !(mode == 0 && ver == 1))
+		return XDP_PASS;
+
+	st->requests++;
+	if (ver < 1 || ver > 4 || udp->source == 0) {
+		st->invalid++;
+		return XDP_DROP;
+	}
+
+	__u64 hi = ((__u64)bswap32(ip6->saddr[0]) << 32) | (__u64)bswap32(ip6->saddr[1]);
+	__u64 rl_key = (hi >> 8) | (1ULL << 63);
+	if (!rate_allow(rl_key, cfg->rl_seed, mono_ns, cfg->rl_interval, cfg->rl_slack)) {
+		st->limited++;
+		return XDP_DROP;
+	}
+
+	if ((st->requests & (SAMPLE_STRIDE - 1)) == 0) {
+		__u32 src[4] = {ip6->saddr[0], ip6->saddr[1], ip6->saddr[2], ip6->saddr[3]};
+		record_sample(6, src);
+	}
+
+	__u64 tai_ns = bpf_ktime_get_tai_ns();
+	__s64 utc_signed = (__s64)tai_ns - cfg->tai_offset_ns;
+	if (utc_signed <= 0)
+		return XDP_PASS;
+
+	fill_ntp_reply(ntp, cfg, ver, ntp[2], (__u64)utc_signed);
+
+	__u8 tmp_mac[6];
+#pragma unroll
+	for (int i = 0; i < 6; i++) {
+		tmp_mac[i] = eth->h_dest[i];
+		eth->h_dest[i] = eth->h_source[i];
+		eth->h_source[i] = tmp_mac[i];
+	}
+
+	__u16 tmp_port = udp->source;
+	udp->source = udp->dest;
+	udp->dest = tmp_port;
+	udp->check = 0;
+
+#pragma unroll
+	for (int i = 0; i < 4; i++) {
+		__u32 t = ip6->saddr[i];
+		ip6->saddr[i] = ip6->daddr[i];
+		ip6->daddr[i] = t;
+	}
+	ip6->hop_limit = 64;
+
+	__u32 csum = sum16((const __u16 *)ip6->saddr, 16);
+	csum += bswap16(IPPROTO_UDP);
+	csum += udp->len;
+	csum += sum16((const __u16 *)udp, 28);
+	__u16 uc = csum_fold(csum);
+	udp->check = uc ? uc : 0xffff;
+
+	st->replies++;
+	return XDP_TX;
+}
+
 SEC("xdp")
 int ntp_xdp(struct xdp_md *ctx) {
 	void *data = (void *)(long)ctx->data;
@@ -288,157 +469,9 @@ int ntp_xdp(struct xdp_md *ctx) {
 	if (!st)
 		return XDP_PASS;
 
-	struct udphdr *udp;
-	__u8 *ntp;
-	__u64 rl_key = 0;
-	__u32 src_addr[4] = {0, 0, 0, 0};
-	int is_v6 = 0;
-	struct iphdr *ip4 = 0;
-	struct ipv6hdr *ip6 = 0;
-
-	if (proto == ETH_P_IP) {
-		ip4 = (void *)(eth + 1);
-		if ((void *)(ip4 + 1) > data_end)
-			return XDP_PASS;
-		if ((ip4->ihl_version >> 4) != 4 || (ip4->ihl_version & 0x0f) != 5 || ip4->protocol != IPPROTO_UDP)
-			return XDP_PASS;
-		if (ip4->frag_off & bswap16(0x3fff))
-			return XDP_PASS;
-		if (ip4->tot_len != bswap16(76))
-			return XDP_PASS;
-		if (cfg->v4_addr == 0 || ip4->daddr != cfg->v4_addr)
-			return XDP_PASS;
-		udp = (void *)(ip4 + 1);
-		if ((void *)(udp + 1) > data_end)
-			return XDP_PASS;
-		if (udp->dest != cfg->port || udp->len != bswap16(56))
-			return XDP_PASS;
-		ntp = (__u8 *)(udp + 1);
-		if ((void *)(ntp + 48) > data_end)
-			return XDP_PASS;
-		// Reject multicast/broadcast source MAC and martian/self IPv4 source addresses.
-		__u8 first_octet = (__u8)(ip4->saddr & 0xff);
-		if ((eth->h_source[0] & 1) || ip4->saddr == ip4->daddr || first_octet == 0 || first_octet == 127 || first_octet >= 224)
-			return XDP_DROP;
-		rl_key = (__u64)bswap32(ip4->saddr);
-		src_addr[0] = ip4->saddr;
-	} else {
-		is_v6 = 1;
-		ip6 = (void *)(eth + 1);
-		if ((void *)(ip6 + 1) > data_end)
-			return XDP_PASS;
-		if (((*(__u8 *)ip6) >> 4) != 6 || ip6->nexthdr != IPPROTO_UDP || !cfg->has_v6)
-			return XDP_PASS;
-		if (ip6->payload_len != bswap16(56))
-			return XDP_PASS;
-		if (ip6->daddr[0] != cfg->v6_addr[0] || ip6->daddr[1] != cfg->v6_addr[1] ||
-		    ip6->daddr[2] != cfg->v6_addr[2] || ip6->daddr[3] != cfg->v6_addr[3])
-			return XDP_PASS;
-		udp = (void *)(ip6 + 1);
-		if ((void *)(udp + 1) > data_end)
-			return XDP_PASS;
-		if (udp->dest != cfg->port || udp->len != bswap16(56))
-			return XDP_PASS;
-		ntp = (__u8 *)(udp + 1);
-		if ((void *)(ntp + 48) > data_end)
-			return XDP_PASS;
-		// Reject multicast/broadcast source MAC and martian/self IPv6 source addresses.
-		if ((eth->h_source[0] & 1) || ((ip6->saddr[0] & 0xff) == 0xff))
-			return XDP_DROP;
-		if (ip6->saddr[0] == ip6->daddr[0] && ip6->saddr[1] == ip6->daddr[1] &&
-		    ip6->saddr[2] == ip6->daddr[2] && ip6->saddr[3] == ip6->daddr[3])
-			return XDP_DROP;
-		if (ip6->saddr[0] == 0 && ip6->saddr[1] == 0 && ip6->saddr[2] == 0 &&
-		    (ip6->saddr[3] == 0 || ip6->saddr[3] == bswap32(1)))
-			return XDP_DROP;
-		__u64 hi = ((__u64)bswap32(ip6->saddr[0]) << 32) | (__u64)bswap32(ip6->saddr[1]);
-		rl_key = (hi >> 8) | (1ULL << 63);
-		src_addr[0] = ip6->saddr[0];
-		src_addr[1] = ip6->saddr[1];
-		src_addr[2] = ip6->saddr[2];
-		src_addr[3] = ip6->saddr[3];
-	}
-
-	__u8 ver = (ntp[0] >> 3) & 7;
-	__u8 mode = ntp[0] & 7;
-	// Pass non-client NTP modes (server replies, symmetric peers, broadcast, control) to the kernel stack.
-	if (mode != 3 && !(mode == 0 && ver == 1))
-		return XDP_PASS;
-
-	st->requests++;
-
-	if (ver < 1 || ver > 4 || udp->source == 0) {
-		st->invalid++;
-		return XDP_DROP;
-	}
-
-	if (!rate_allow(rl_key, cfg->rl_seed, mono_ns, cfg->rl_interval, cfg->rl_slack)) {
-		st->limited++;
-		return XDP_DROP;
-	}
-
-	if ((st->requests & (SAMPLE_STRIDE - 1)) == 0) {
-		record_sample(is_v6 ? 6 : 4, src_addr);
-	}
-
-	__u64 tai_ns = bpf_ktime_get_tai_ns();
-	__s64 utc_signed = (__s64)tai_ns - cfg->tai_offset_ns;
-	if (utc_signed <= 0)
-		return XDP_PASS;
-
-	fill_ntp_reply(ntp, cfg, ver, ntp[2], (__u64)utc_signed);
-
-	// Swap Ethernet MACs.
-	__u8 tmp_mac[6];
-#pragma unroll
-	for (int i = 0; i < 6; i++) {
-		tmp_mac[i] = eth->h_dest[i];
-		eth->h_dest[i] = eth->h_source[i];
-		eth->h_source[i] = tmp_mac[i];
-	}
-
-	// Swap UDP ports.
-	__u16 tmp_port = udp->source;
-	udp->source = udp->dest;
-	udp->dest = tmp_port;
-	udp->check = 0;
-
-	if (!is_v6) {
-		__u32 tmp_ip = ip4->saddr;
-		ip4->saddr = ip4->daddr;
-		ip4->daddr = tmp_ip;
-		ip4->ttl = 64;
-		ip4->check = 0;
-		ip4->check = csum_fold(sum16((const __u16 *)ip4, 10));
-
-		// Full IPv4 UDP checksum over pseudo-header + 56 bytes (28 x u16).
-		__u32 csum = (ip4->saddr & 0xffff) + (ip4->saddr >> 16) +
-		             (ip4->daddr & 0xffff) + (ip4->daddr >> 16);
-		csum += bswap16(IPPROTO_UDP);
-		csum += udp->len;
-		csum += sum16((const __u16 *)udp, 28);
-		__u16 uc = csum_fold(csum);
-		udp->check = uc ? uc : 0xffff;
-	} else {
-#pragma unroll
-		for (int i = 0; i < 4; i++) {
-			__u32 t = ip6->saddr[i];
-			ip6->saddr[i] = ip6->daddr[i];
-			ip6->daddr[i] = t;
-		}
-		ip6->hop_limit = 64;
-
-		// Mandatory IPv6 UDP checksum over pseudo-header + 56 bytes (28 x u16).
-		__u32 csum = sum16((const __u16 *)ip6->saddr, 16);
-		csum += bswap16(IPPROTO_UDP);
-		csum += udp->len;
-		csum += sum16((const __u16 *)udp, 28);
-		__u16 uc = csum_fold(csum);
-		udp->check = uc ? uc : 0xffff;
-	}
-
-	st->replies++;
-	return XDP_TX;
+	if (proto == ETH_P_IP)
+		return handle_v4(eth, data_end, cfg, st, mono_ns);
+	return handle_v6(eth, data_end, cfg, st, mono_ns);
 }
 
 SEC("license")

@@ -42,8 +42,8 @@ func TestParseBPFELF(t *testing.T) {
 				name, got.Type, got.KeySize, got.ValueSize, got.MaxEntries, want.typ, want.keySize, want.valueSize, want.maxEntries)
 		}
 	}
-	if len(spec.Relocs) != len(wantMaps) {
-		t.Errorf("relocs = %d, want %d", len(spec.Relocs), len(wantMaps))
+	if len(spec.Relocs) < len(wantMaps) {
+		t.Errorf("relocs = %d, want at least %d", len(spec.Relocs), len(wantMaps))
 	}
 	fds := map[string]int{"cfg_map": 11, "stats_map": 12, "rl_map": 13, "sample_map": 14, "sample_seq_map": 15}
 	if err := applyBPFRelocs(spec.Insns, spec.Relocs, fds); err != nil {
