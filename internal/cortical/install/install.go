@@ -30,6 +30,7 @@ const (
 	NTPStateDir        = StateDir + "/ntp"
 	STUNStateDir       = StateDir + "/stun"
 	PrintDir           = StateDir + "/daemons"
+	SysupdateStatePath = StateDir + "/sysupdate.json"
 	TLSDir             = ConfigDir + "/tls"
 	unitDir            = "/etc/systemd/system"
 	chronyConfPath     = "/etc/chrony.conf"
@@ -50,6 +51,7 @@ var unitOrder = []string{
 	"warpstack-apply.path",
 	"warpstack-certs.path",
 	"warpstack-certs.timer",
+	"warpstack-sysupdate.timer",
 	"corticald.service",
 }
 
@@ -214,6 +216,27 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/corticald certs renew
+`,
+	"warpstack-sysupdate.timer": `[Unit]
+Description=warpstack weekly OS upgrade and staggered reboot check
+
+[Timer]
+OnCalendar=hourly
+RandomizedDelaySec=5min
+Persistent=true
+Unit=warpstack-sysupdate.service
+
+[Install]
+WantedBy=timers.target
+`,
+	"warpstack-sysupdate.service": `[Unit]
+Description=warpstack weekly OS upgrade and health-gated reboot
+After=network-online.target corticald.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/corticald sysupdate run
 `,
 	"corticald.service": `[Unit]
 Description=warpstack node agent

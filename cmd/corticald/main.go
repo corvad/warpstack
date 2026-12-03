@@ -39,11 +39,12 @@ import (
 	"github.com/corvad/warpstack/internal/cortical/sickbay"
 	"github.com/corvad/warpstack/internal/cortical/stund"
 	"github.com/corvad/warpstack/internal/cortical/supervisor"
+	"github.com/corvad/warpstack/internal/cortical/sysupdate"
 	warpstackv1 "github.com/corvad/warpstack/proto/warpstack/v1"
 )
 
 func usage() {
-	fmt.Fprintln(os.Stderr, "usage: corticald <run|bgpd|dnsd|httpd|ntpd|stund|roughtime|ntpcheck|mesh|gossipd|release|certs|jobs|selfcheck|join> [flags]")
+	fmt.Fprintln(os.Stderr, "usage: corticald <run|bgpd|dnsd|httpd|ntpd|stund|roughtime|ntpcheck|mesh|gossipd|release|certs|jobs|selfcheck|sysupdate|join> [flags]")
 	os.Exit(2)
 }
 
@@ -85,6 +86,8 @@ func main() {
 		err = runJobs(ctx, os.Args[2:])
 	case "selfcheck":
 		err = runSelfcheck(ctx, os.Args[2:])
+	case "sysupdate":
+		err = runSysupdate(ctx, logger, os.Args[2:])
 	case "join":
 		err = runJoin(ctx, os.Args[2:])
 	default:
@@ -1009,4 +1012,74 @@ func runAgent(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	return s.Run(ctx)
+}
+
+func runSysupdate(ctx context.Context, logger *slog.Logger, args []string) error {
+	usage := errors.New("usage: corticald sysupdate <run|status> [--dry-run] [--force]")
+	if len(args) == 0 {
+		return usage
+	}
+	fs := flag.NewFlagSet("sysupdate "+args[0], flag.ContinueOnError)
+	dryRun := fs.Bool("dry-run", false, "check schedule and health gate without upgrading or rebooting")
+	force := fs.Bool("force", false, "ignore the weekly slot and already-done check")
+	if err := fs.Parse(args[1:]); err != nil {
+		return err
+	}
+	node, err := config.Load(install.NodeConfigPath)
+	if err != nil {
+		return err
+	}
+	var peers []string
+	for _, p := range node.GetMesh().GetPeers() {
+		peers = append(peers, p.GetName())
+	}
+	updater := &sysupdate.Updater{
+		StatePath: install.SysupdateStatePath,
+		MaxDown:   sysupdate.DefaultMaxDown,
+		DrainWait: sysupdate.DefaultDrainWait,
+		Logger:    logger,
+	}
+	if node.HasMesh() && len(peers) > 0 {
+		nodeMesh := node.GetMesh()
+		updater.MeshCheck = func(ctx context.Context, now time.Time) (int, []string, error) {
+			ps, problems, err := mesh.Check(ctx, mesh.Exec, mesh.Device, nodeMesh, now)
+			return len(ps), problems, err
+		}
+	}
+	switch args[0] {
+	case "run":
+		return updater.Run(ctx, node.GetName(), peers, sysupdate.Options{DryRun: *dryRun, Force: *force})
+	case "status":
+		rep := updater.Status(ctx, node.GetName(), peers)
+		fmt.Printf("node:          %s (slot %d/%d)\n", rep.Node, rep.Slot, rep.Total)
+		fmt.Printf("week:          %s (done: %v)\n", rep.Week, rep.DoneThisWeek)
+		fmt.Printf("window (UTC):  %s -> %s (in window: %v)\n",
+			rep.WindowStart.Format("Mon 2006-01-02 15:04"),
+			rep.WindowEnd.Format("Mon 2006-01-02 15:04"),
+			rep.InWindow)
+		fmt.Printf("uptime:        %s\n", rep.Uptime.Round(time.Minute))
+		fmt.Printf("reboot needed: %v", rep.NeedsReboot)
+		if rep.RebootReason != "" {
+			fmt.Printf(" (%s)", rep.RebootReason)
+		}
+		fmt.Println()
+		if rep.MeshErr != nil {
+			fmt.Printf("mesh gate:     ERROR (%v)\n", rep.MeshErr)
+		} else {
+			fmt.Printf("mesh gate:     %d/%d peers up (%d down, max %d allowed including self)\n",
+				rep.PeersTotal-rep.PeersDown, rep.PeersTotal, rep.PeersDown, updater.MaxDown)
+			for _, p := range rep.DownProblems {
+				fmt.Printf("  down: %s\n", p)
+			}
+		}
+		if !rep.State.LastUpgrade.IsZero() {
+			fmt.Printf("last upgrade:  %s\n", rep.State.LastUpgrade.Format(time.RFC3339))
+		}
+		if !rep.State.LastReboot.IsZero() {
+			fmt.Printf("last reboot:   %s\n", rep.State.LastReboot.Format(time.RFC3339))
+		}
+		return nil
+	default:
+		return usage
+	}
 }
