@@ -65,12 +65,40 @@ time_sources {
   servers: "time.nrc.ca"
 }
 time_sources {
-  sites: "ewr" sites: "mia" sites: "dfw" sites: "sjc" sites: "lax" sites: "mex"
-  servers: "time.nist.gov"
+  sites: "ewr"
+  servers: "time.apple.com"
+  servers: "bonehed.lcs.mit.edu"
+  servers: "time-a-g.nist.gov"
+  servers: "time-b-g.nist.gov"
   servers: "tick.usno.navy.mil"
   servers: "tock.usno.navy.mil"
-  servers: "time.nrc.ca"
-  servers: "time.chu.nrc.ca"
+}
+time_sources {
+  sites: "mia"
+  servers: "time.apple.com"
+  servers: "navobs1.gatech.edu"
+  servers: "time-a-g.nist.gov"
+  servers: "time-b-g.nist.gov"
+  servers: "tick.usno.navy.mil"
+  servers: "tock.usno.navy.mil"
+}
+time_sources {
+  sites: "dfw" sites: "mex"
+  servers: "time.apple.com"
+  servers: "cronos.cenam.mx"
+  servers: "navobs1.wustl.edu"
+  servers: "time-a-b.nist.gov"
+  servers: "time-b-b.nist.gov"
+  servers: "time-a-wwv.nist.gov"
+}
+time_sources {
+  sites: "sjc" sites: "lax"
+  servers: "time.apple.com"
+  servers: "timekeeper.isi.edu"
+  servers: "ntp.ucsd.edu"
+  servers: "clock.fmt.he.net"
+  servers: "time-a-b.nist.gov"
+  servers: "time-a-wwv.nist.gov"
 }
 time_sources {
   sites: "gru"
@@ -89,13 +117,21 @@ time_sources {
   servers: "gps.ntp.br"
 }
 time_sources {
-  sites: "fra" sites: "waw" sites: "mad" sites: "tlv"
+  sites: "fra" sites: "waw" sites: "mad"
   servers: "ptbtime1.ptb.de"
   servers: "ptbtime2.ptb.de"
   servers: "tempus1.gum.gov.pl"
   servers: "hora.roa.es"
   servers: "ntp1.npl.co.uk"
   servers: "ntp1.inrim.it"
+}
+time_sources {
+  sites: "tlv"
+  servers: "time.apple.com"
+  servers: "ntp1.inrim.it"
+  servers: "ptbtime1.ptb.de"
+  servers: "ptbtime2.ptb.de"
+  servers: "hora.roa.es"
 }
 time_sources {
   sites: "jnb"
@@ -107,6 +143,7 @@ time_sources {
 }
 time_sources {
   sites: "bom" sites: "del"
+  servers: "time.apple.com"
   servers: "time.nplindia.org"
   servers: "time.nplindia.in"
   servers: "nets.org.sg"
@@ -123,6 +160,7 @@ time_sources {
 }
 time_sources {
   sites: "syd"
+  servers: "time.apple.com"
   servers: "msltime1.measurement.govt.nz"
   servers: "ntp.nict.jp"
   servers: "nets.org.sg"
@@ -130,7 +168,15 @@ time_sources {
   servers: "stdtime.gov.hk"
 }
 time_sources {
-  sites: "tyo" sites: "nrt" sites: "icn"
+  sites: "tyo" sites: "nrt"
+  servers: "ntp.nict.jp"
+  servers: "time.stdtime.gov.tw"
+  servers: "clock.stdtime.gov.tw"
+  servers: "stdtime.gov.hk"
+}
+time_sources {
+  sites: "icn"
+  servers: "time.apple.com"
   servers: "ntp.nict.jp"
   servers: "time.stdtime.gov.tw"
   servers: "clock.stdtime.gov.tw"
