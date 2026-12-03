@@ -79,6 +79,7 @@ func FromCluster(c *warpstackv1.ClusterConfig, provider string, d Discovered) (*
 	if c.HasRelease() {
 		r := &warpstackv1.Release{}
 		r.SetPublicKey(c.GetRelease().GetPublicKey())
+		r.SetPublicKeys(c.GetRelease().GetPublicKeys())
 		r.SetPort(c.GetRelease().GetPort())
 		if r.GetPort() == 0 {
 			r.SetPort(DefaultReleasePort)
