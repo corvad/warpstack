@@ -19,10 +19,10 @@ providers {
   neighbors { address: "169.254.169.254" asn: 64515 multihop: 2 }
   neighbors { address: "2001:19f0:ffff::1" asn: 64515 multihop: 2 }
 }
-sites { name: "ewr" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "mia" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
+sites { name: "ewr" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:9002" communities: "20473:6000:9002" communities: "0:9002" }
+sites { name: "mia" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" communities: "64600:3303" communities: "20473:6000:3303" communities: "0:3303" }
 sites { name: "dfw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "mex" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
+sites { name: "mex" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" communities: "0:7195" }
 sites { name: "gru" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
 sites { name: "fra" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "waw" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
@@ -30,7 +30,7 @@ sites { name: "jnb" communities: "64600:3257" communities: "64600:3356" communit
 sites { name: "bom" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:4755" communities: "64600:6453" }
 sites { name: "del" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:4755" communities: "64600:6453" }
 sites { name: "sin" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "syd" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:1221" }
+sites { name: "syd" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:1221" communities: "20473:6000:1221" }
 providers {
   name: "hosthatch"
   bgp_password_secret: "hosthatch_bgp"
@@ -42,7 +42,7 @@ sites { name: "nrt" communities: "65500:10000" communities: "65535:0" communitie
 sites { name: "sjc" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "tyo" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64603:3491" }
 sites { name: "icn" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
-sites { name: "mad" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:6939" communities: "20473:6601" }
+sites { name: "mad" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:6939" communities: "20473:6000:6939" communities: "0:6939" }
 sites { name: "tlv" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "scl" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
 services {
