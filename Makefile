@@ -24,7 +24,7 @@ check: vet test
 
 .PHONY: proto-deps
 proto-deps:
-	go install google.golang.org/protobuf/cmd/protoc-gen-go@latest
+	go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
 
 .PHONY: proto
 proto: proto-deps

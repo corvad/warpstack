@@ -17,14 +17,17 @@ concurrency:
 
 jobs:
   release:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
           go-version-file: go.mod
 
@@ -46,11 +49,16 @@ jobs:
           install -d -m 700 "$HOME/.ssh"
           printf '%s\n' "$DEPLOY_SSH_KEY" > "$HOME/.ssh/id_ed25519"
           chmod 600 "$HOME/.ssh/id_ed25519"
+          cat > "$HOME/.ssh/known_hosts" <<'EOF'
+          140.82.45.139 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFuJaC12sFvJpDX0fsHPqv1Tvo627CfdY60kjwuK3FMB
+          EOF
+          chmod 600 "$HOME/.ssh/known_hosts"
           cat > "$HOME/.ssh/config" <<'EOF'
-          Host *
+          Host 140.82.45.139
             IdentityFile ~/.ssh/id_ed25519
             IdentitiesOnly yes
-            StrictHostKeyChecking accept-new
+            StrictHostKeyChecking yes
+            UserKnownHostsFile ~/.ssh/known_hosts
             ServerAliveInterval 15
             ServerAliveCountMax 4
           EOF
@@ -63,10 +71,11 @@ jobs:
         env:
           CANARY: 140.82.45.139
           SECRETS: ""
+          SSH_OPTS: "-o StrictHostKeyChecking=yes -o BatchMode=yes -o ConnectTimeout=15"
         run: make release
 
       - name: Clean up secrets
         if: always()
         run: |
-          rm -f "$HOME/.ssh/id_ed25519" "$HOME/.ssh/config" \
+          rm -f "$HOME/.ssh/id_ed25519" "$HOME/.ssh/config" "$HOME/.ssh/known_hosts" \
             deploy/as401144/release.key

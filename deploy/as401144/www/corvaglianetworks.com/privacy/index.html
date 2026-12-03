@@ -220,13 +220,16 @@ main p {
     <p>NTP, Roughtime and STUN requests carry your IP address. It is used to send the reply and, for a few seconds in memory, to rate-limit floods. It is never written to disk or logged.</p>
 
     <h2>Statistics</h2>
-    <p>Each site counts requests. The country and network of each NTP request are looked up with <a href="https://ipinfo.io/lite">IPinfo</a> and only the totals are kept. These totals are stored for about a month and shown on the <a href="https://corvaglianetworks.com/metrics/">metrics</a> page. Lifetime counts of replies are kept without any addresses.</p>
+    <p>Each site counts requests. The country and network of each NTP request are looked up against a local offline <a href="https://ipinfo.io/lite">IPinfo</a> database (no addresses are sent to IPinfo) and only the totals are kept. These totals are stored for about a month and shown on the <a href="https://corvaglianetworks.com/metrics/">metrics</a> page. Lifetime counts of replies are kept without any addresses.</p>
 
     <h2>Websites</h2>
     <p>No cookies, no analytics, no access logs and no third-party requests. Fonts are served from these servers.</p>
 
+    <h2>Infrastructure</h2>
+    <p>While Corvaglia Networks applications do not log client addresses to disk, upstream hosting and transit providers may keep their own network or security logs as required by local law.</p>
+
     <h2>Changes</h2>
-    <p>Updated December 1, 2026. Changes will be posted here.</p>
+    <p>Updated December 2, 2026. Changes will be posted here.</p>
 
     <footer>
         <span>Operated by <a href="https://corvaglianetworks.com/">Corvaglia Networks</a>, AS401144</span>
