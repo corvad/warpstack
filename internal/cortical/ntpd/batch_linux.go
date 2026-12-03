@@ -16,7 +16,8 @@ import (
 
 const (
 	batchSize     = 256
-	socketBuffer  = 16 << 20
+	readBuffer    = 16 << 20
+	writeBuffer   = 1 << 20
 	inSize        = 2048
 	controlSize   = 64
 	timestampsOpt = syscall.SO_TIMESTAMPNS
@@ -102,10 +103,10 @@ func kernelTime(h *syscall.Msghdr, control []byte) (time.Time, bool) {
 }
 
 func tuneSocket(conn *net.UDPConn, logger *slog.Logger) {
-	if err := conn.SetReadBuffer(socketBuffer); err != nil {
+	if err := conn.SetReadBuffer(readBuffer); err != nil {
 		logger.Warn("cannot raise the NTP receive buffer", "error", err)
 	}
-	if err := conn.SetWriteBuffer(socketBuffer); err != nil {
+	if err := conn.SetWriteBuffer(writeBuffer); err != nil {
 		logger.Warn("cannot raise the NTP send buffer", "error", err)
 	}
 	rc, err := conn.SyscallConn()
@@ -204,8 +205,8 @@ func (s *Server) serve(ctx context.Context, conn *net.UDPConn) error {
 		}
 		s.sendAll(rc, b, m)
 		if now.After(retune) {
-			conn.SetReadBuffer(socketBuffer)
-			conn.SetWriteBuffer(socketBuffer)
+			conn.SetReadBuffer(readBuffer)
+			conn.SetWriteBuffer(writeBuffer)
 			retune = now.Add(time.Minute)
 		}
 	}

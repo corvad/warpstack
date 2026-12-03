@@ -204,11 +204,19 @@ func (s *statsSource) query(ctx context.Context, path string, params url.Values)
 func (s *statsSource) parallel(ctx context.Context, queries []string, at string) ([][]promSample, []error) {
 	results := make([][]promSample, len(queries))
 	errs := make([]error, len(queries))
+	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for i, q := range queries {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				errs[i] = ctx.Err()
+				return
+			}
 			results[i], errs[i] = s.query(ctx, "/api/v1/query", url.Values{"query": {q}, "time": {at}})
 		}()
 	}
