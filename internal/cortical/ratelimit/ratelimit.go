@@ -11,6 +11,7 @@ const (
 	DefaultInterval = 250 * time.Millisecond
 	DefaultBurst    = 32
 	slots           = 1 << 16
+	stripes         = 64
 )
 
 type slot struct {
@@ -18,8 +19,13 @@ type slot struct {
 	next int64
 }
 
+type stripe struct {
+	mu sync.Mutex
+	_  [56]byte
+}
+
 type Limiter struct {
-	mu       sync.Mutex
+	stripes  [stripes]stripe
 	slots    []slot
 	interval int64
 	slack    int64
@@ -50,15 +56,18 @@ func clientKey(a netip.Addr) uint64 {
 func (l *Limiter) Allow(a netip.Addr, now time.Time) bool {
 	key := clientKey(a)
 	t := now.UnixNano()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	s := &l.slots[key*0x9E3779B97F4A7C15>>48]
+	idx := key * 0x9E3779B97F4A7C15 >> 48
+	mu := &l.stripes[idx&(stripes-1)].mu
+	mu.Lock()
+	s := &l.slots[idx]
 	if s.key != key || s.next < t {
 		s.key, s.next = key, t
 	}
 	if s.next-t > l.slack {
+		mu.Unlock()
 		return false
 	}
 	s.next += l.interval
+	mu.Unlock()
 	return true
 }

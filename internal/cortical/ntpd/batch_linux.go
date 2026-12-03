@@ -15,11 +15,12 @@ import (
 )
 
 const (
-	batchSize     = 64
-	readBuffer    = 8 << 20
+	batchSize     = 256
+	socketBuffer  = 16 << 20
 	inSize        = 2048
 	controlSize   = 64
 	timestampsOpt = syscall.SO_TIMESTAMPNS
+	geoSampleRate = 16
 )
 
 type mmsghdr struct {
@@ -56,8 +57,8 @@ func newBatch() *batch {
 	return b
 }
 
-func (b *batch) reset() {
-	for i := range batchSize {
+func (b *batch) reset(n int) {
+	for i := range n {
 		b.recv[i].hdr.Namelen = syscall.SizeofSockaddrAny
 		b.recv[i].hdr.SetControllen(controlSize)
 		b.recv[i].hdr.Flags = 0
@@ -101,8 +102,11 @@ func kernelTime(h *syscall.Msghdr, control []byte) (time.Time, bool) {
 }
 
 func tuneSocket(conn *net.UDPConn, logger *slog.Logger) {
-	if err := conn.SetReadBuffer(readBuffer); err != nil {
+	if err := conn.SetReadBuffer(socketBuffer); err != nil {
 		logger.Warn("cannot raise the NTP receive buffer", "error", err)
+	}
+	if err := conn.SetWriteBuffer(socketBuffer); err != nil {
+		logger.Warn("cannot raise the NTP send buffer", "error", err)
 	}
 	rc, err := conn.SyscallConn()
 	if err != nil {
@@ -123,9 +127,11 @@ func (s *Server) serve(ctx context.Context, conn *net.UDPConn) error {
 		return s.serveSimple(ctx, conn)
 	}
 	b := newBatch()
+	resetCount := batchSize
+	var sampleIdx uint32
 	retune := time.Now().Add(time.Minute)
 	for {
-		b.reset()
+		b.reset(resetCount)
 		var got int
 		var errno syscall.Errno
 		err := rc.Read(func(fd uintptr) bool {
@@ -144,18 +150,22 @@ func (s *Server) serve(ctx context.Context, conn *net.UDPConn) error {
 			return err
 		}
 		if errno != 0 {
+			resetCount = 0
 			if errno == syscall.ENOMEM || errno == syscall.ENOBUFS {
 				continue
 			}
 			return errno
 		}
+		resetCount = got
+		st := s.status(now)
+		var batchReq, batchInv, batchLim uint64
 		m := 0
 		for i := range got {
 			h := &b.recv[i].hdr
 			src, ok := sourceOf(&b.names[i])
 			if !ok {
-				s.requests.Add(1)
-				s.invalid.Add(1)
+				batchReq++
+				batchInv++
 				continue
 			}
 			received, ok := kernelTime(h, b.control[i][:])
@@ -163,7 +173,12 @@ func (s *Server) serve(ctx context.Context, conn *net.UDPConn) error {
 				received = now
 			}
 			size := min(int(b.recv[i].n), inSize)
-			n, self := s.handle(b.in[i][:size], src, received, b.out[m][:])
+			sampleGeo := sampleIdx&(geoSampleRate-1) == 0
+			sampleIdx++
+			n, self, req, inv, lim := s.handlePacket(b.in[i][:size], src, st, received, now, b.out[m][:], sampleGeo, geoSampleRate)
+			batchReq += req
+			batchInv += inv
+			batchLim += lim
 			if n == 0 {
 				continue
 			}
@@ -178,9 +193,19 @@ func (s *Server) serve(ctx context.Context, conn *net.UDPConn) error {
 			sh.Controllen = 0
 			m++
 		}
+		if batchReq > 0 {
+			s.requests.Add(batchReq)
+		}
+		if batchInv > 0 {
+			s.invalid.Add(batchInv)
+		}
+		if batchLim > 0 {
+			s.limited.Add(batchLim)
+		}
 		s.sendAll(rc, b, m)
 		if now.After(retune) {
-			conn.SetReadBuffer(readBuffer)
+			conn.SetReadBuffer(socketBuffer)
+			conn.SetWriteBuffer(socketBuffer)
 			retune = now.Add(time.Minute)
 		}
 	}
@@ -202,6 +227,9 @@ func (s *Server) sendAll(rc syscall.RawConn, b *batch, m int) {
 			return
 		}
 		if errno != 0 || n <= 0 {
+			if errno != 0 {
+				s.sendErrors.Add(1)
+			}
 			sent++
 			continue
 		}

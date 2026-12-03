@@ -32,7 +32,8 @@ const (
 	typeBool     = 14
 	typeFloat    = 15
 
-	maxDepth = 16
+	maxDepth        = 16
+	maxCacheEntries = 65536
 )
 
 type Info struct {
@@ -201,7 +202,9 @@ func (db *DB) Lookup(a netip.Addr) (Info, bool) {
 		}
 	}
 	db.mu.Lock()
-	db.cache[offset] = info
+	if len(db.cache) < maxCacheEntries {
+		db.cache[offset] = info
+	}
 	db.mu.Unlock()
 	return info, info != Info{}
 }

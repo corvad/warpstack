@@ -20,13 +20,17 @@ const (
 	Table      = "warpstack_untracked"
 	MinEntries = 131072
 	MinBuckets = 32768
-	MinRecvMax = 8 << 20
+	MinRecvMax = 16 << 20
+	MinSendMax = 16 << 20
+	MinBacklog = 16384
 
 	countFile   = "proc/sys/net/netfilter/nf_conntrack_count"
 	maxFile     = "proc/sys/net/netfilter/nf_conntrack_max"
 	bucketsFile = "sys/module/nf_conntrack/parameters/hashsize"
 	udpFile     = "proc/net/snmp"
 	rmemFile    = "proc/sys/net/core/rmem_max"
+	wmemFile    = "proc/sys/net/core/wmem_max"
+	backlogFile = "proc/sys/net/core/netdev_max_backlog"
 )
 
 type Runner func(ctx context.Context, stdin string, args ...string) ([]byte, error)
@@ -136,7 +140,13 @@ func (m *Manager) Sync(ctx context.Context) error {
 	if _, err := os.Stat(filepath.Join(m.root, maxFile)); err != nil {
 		return nil
 	}
-	sizeErr := errors.Join(m.raise(bucketsFile, MinBuckets), m.raise(maxFile, MinEntries), m.raise(rmemFile, MinRecvMax))
+	sizeErr := errors.Join(
+		m.raise(bucketsFile, MinBuckets),
+		m.raise(maxFile, MinEntries),
+		m.raise(rmemFile, MinRecvMax),
+		m.raise(wmemFile, MinSendMax),
+		m.raise(backlogFile, MinBacklog),
+	)
 	if len(m.ports) == 0 {
 		return sizeErr
 	}
@@ -167,7 +177,7 @@ func Read(root string) (Stats, bool) {
 	return Stats{Entries: entries, Max: limit}, true
 }
 
-func UDPReceiveErrors(root string) (uint64, bool) {
+func udpStat(root, field string) (uint64, bool) {
 	data, err := os.ReadFile(filepath.Join(root, udpFile))
 	if err != nil {
 		return 0, false
@@ -183,11 +193,19 @@ func UDPReceiveErrors(root string) (uint64, bool) {
 			continue
 		}
 		for i, name := range names {
-			if name == "RcvbufErrors" && i < len(fields) {
+			if name == field && i < len(fields) {
 				v, err := strconv.ParseUint(fields[i], 10, 64)
 				return v, err == nil
 			}
 		}
 	}
 	return 0, false
+}
+
+func UDPReceiveErrors(root string) (uint64, bool) {
+	return udpStat(root, "RcvbufErrors")
+}
+
+func UDPSendErrors(root string) (uint64, bool) {
+	return udpStat(root, "SndbufErrors")
 }

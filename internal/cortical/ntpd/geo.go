@@ -65,17 +65,21 @@ func (t *tally) rotate(now time.Time) {
 }
 
 func (t *tally) add(info geoip.Info, now time.Time) {
+	t.addWeighted(info, now, 1)
+}
+
+func (t *tally) addWeighted(info geoip.Info, now time.Time, weight uint64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	t.rotate(now)
 	if info.Country != "" {
-		t.cur.countries[info.Country]++
+		t.cur.countries[info.Country] += weight
 	}
 	if info.ASN != 0 {
 		if c := t.cur.asns[info.ASN]; c != nil {
-			c.n++
+			c.n += weight
 		} else if len(t.cur.asns) < tallyMaxASNs {
-			t.cur.asns[info.ASN] = &asnCount{name: info.Name, n: 1}
+			t.cur.asns[info.ASN] = &asnCount{name: info.Name, n: weight}
 		}
 	}
 }

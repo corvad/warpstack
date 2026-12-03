@@ -74,6 +74,7 @@ var agentGauges = []gaugeSpec{
 	{metrics.KindGauge, "warpstack_conntrack_entries", "Connections the kernel is tracking.", nil},
 	{metrics.KindGauge, "warpstack_conntrack_max", "Connections the kernel can track before it drops new ones.", nil},
 	{metrics.KindCounter, "warpstack_udp_receive_buffer_errors_total", "UDP datagrams dropped because a socket's receive buffer was full.", nil},
+	{metrics.KindCounter, "warpstack_udp_send_buffer_errors_total", "UDP datagrams dropped because a socket's send buffer was full.", nil},
 }
 
 func newExporter(logger *slog.Logger, bgp sessionLister, healthy func() bool) *exporter {
@@ -128,6 +129,9 @@ func (e *exporter) collect(ctx context.Context) map[string][]metrics.Sample {
 	}
 	if dropped, ok := conntrack.UDPReceiveErrors("/"); ok {
 		out["warpstack_udp_receive_buffer_errors_total"] = one(float64(dropped))
+	}
+	if dropped, ok := conntrack.UDPSendErrors("/"); ok {
+		out["warpstack_udp_send_buffer_errors_total"] = one(float64(dropped))
 	}
 	node, err := config.Load(install.NodeConfigPath)
 	if err != nil {

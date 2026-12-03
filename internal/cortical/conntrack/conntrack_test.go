@@ -86,14 +86,21 @@ table inet warpstack_untracked {
 }
 
 func TestSync(t *testing.T) {
-	dir := root(t, map[string]string{maxFile: "7680\n", countFile: "7679\n", bucketsFile: "7680\n", rmemFile: "212992\n"})
+	dir := root(t, map[string]string{
+		maxFile:     "7680\n",
+		countFile:   "7679\n",
+		bucketsFile: "7680\n",
+		rmemFile:    "212992\n",
+		wmemFile:    "212992\n",
+		backlogFile: "1000\n",
+	})
 	nft := &fakeNft{}
 	m := manager(dir, nft, 53, 123)
 	if err := m.Sync(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if read(t, dir, rmemFile) != "8388608" {
-		t.Errorf("receive buffer limit not raised: %s", read(t, dir, rmemFile))
+	if read(t, dir, rmemFile) != "16777216" || read(t, dir, wmemFile) != "16777216" || read(t, dir, backlogFile) != "16384" {
+		t.Errorf("socket limits not raised: rmem=%s wmem=%s backlog=%s", read(t, dir, rmemFile), read(t, dir, wmemFile), read(t, dir, backlogFile))
 	}
 	if read(t, dir, maxFile) != "131072" || read(t, dir, bucketsFile) != "32768" {
 		t.Errorf("limits not raised: max %s buckets %s", read(t, dir, maxFile), read(t, dir, bucketsFile))
@@ -155,7 +162,7 @@ func TestRead(t *testing.T) {
 		countFile: "5295\n",
 		udpFile: "Ip: Forwarding DefaultTTL\nIp: 1 64\n" +
 			"Udp: InDatagrams NoPorts InErrors OutDatagrams RcvbufErrors SndbufErrors\n" +
-			"Udp: 900 3 4622400 800 4622393 0\n" +
+			"Udp: 900 3 4622400 800 4622393 42\n" +
 			"UdpLite: InDatagrams NoPorts\nUdpLite: 0 0\n",
 	})
 	if st, ok := Read(dir); !ok || st.Entries != 5295 || st.Max != 7680 {
@@ -163,6 +170,9 @@ func TestRead(t *testing.T) {
 	}
 	if v, ok := UDPReceiveErrors(dir); !ok || v != 4622393 {
 		t.Errorf("udp receive errors %d ok %v", v, ok)
+	}
+	if v, ok := UDPSendErrors(dir); !ok || v != 42 {
+		t.Errorf("udp send errors %d ok %v", v, ok)
 	}
 	if _, ok := Read(t.TempDir()); ok {
 		t.Error("no stats without conntrack")

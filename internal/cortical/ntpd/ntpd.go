@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,49 +45,63 @@ type Server struct {
 	tally   *tally
 	nts     func(in, out []byte, src netip.AddrPort) (int, bool)
 
-	self     atomic.Uint64
-	requests atomic.Uint64
-	replies  atomic.Uint64
-	limited  atomic.Uint64
-	invalid  atomic.Uint64
+	self       atomic.Uint64
+	requests   atomic.Uint64
+	replies    atomic.Uint64
+	limited    atomic.Uint64
+	invalid    atomic.Uint64
+	sendErrors atomic.Uint64
 }
 
 func NewServer(logger *slog.Logger, status func(time.Time) Status) *Server {
 	return &Server{logger: logger, status: status, limiter: ratelimit.Default(), tally: newTally(time.Now())}
 }
 
-func (s *Server) handle(in []byte, src netip.AddrPort, received time.Time, out []byte) (int, bool) {
-	self := s.local[src.Addr().Unmap()]
+func (s *Server) handlePacket(in []byte, src netip.AddrPort, st Status, received, tx time.Time, out []byte, sampleGeo bool, geoWeight uint64) (size int, self bool, req, inv, lim uint64) {
+	self = s.local[src.Addr().Unmap()]
 	if !self {
-		s.requests.Add(1)
+		req = 1
 	}
-	req, ok := parseRequest(in)
+	parsed, ok := parseRequest(in)
 	if !ok || src.Port() == 0 {
 		if !self {
-			s.invalid.Add(1)
+			inv = 1
 		}
-		return 0, false
+		return 0, false, req, inv, 0
 	}
 	if !self && !s.limiter.Allow(src.Addr(), received) {
-		s.limited.Add(1)
-		return 0, false
+		return 0, false, req, 0, 1
 	}
-	buildReply(out, req, s.status(received), received, time.Now())
+	buildReply(out, parsed, st, received, tx)
 	n := packetSize
 	if s.nts != nil && len(in) > packetSize {
 		if m, handled := s.nts(in, out, src); handled {
 			if m == 0 {
-				return 0, false
+				return 0, false, req, 0, 0
 			}
 			n = m
 		}
 	}
-	if !self {
+	if !self && sampleGeo {
 		if db := s.geo.Load(); db != nil {
 			if info, ok := db.Lookup(src.Addr()); ok {
-				s.tally.add(info, received)
+				s.tally.addWeighted(info, received, geoWeight)
 			}
 		}
+	}
+	return n, self, req, 0, 0
+}
+
+func (s *Server) handle(in []byte, src netip.AddrPort, received time.Time, out []byte) (int, bool) {
+	n, self, req, inv, lim := s.handlePacket(in, src, s.status(received), received, time.Now(), out, true, 1)
+	if req > 0 {
+		s.requests.Add(req)
+	}
+	if inv > 0 {
+		s.invalid.Add(inv)
+	}
+	if lim > 0 {
+		s.limited.Add(lim)
 	}
 	return n, self
 }
@@ -138,6 +153,7 @@ func (s *Server) Export(reg *metrics.Registry) {
 	counter("warpstack_ntp_rate_limited_total", "NTP requests dropped by the per-client rate limit.", &s.limited)
 	counter("warpstack_ntp_self_replies_total", "NTP replies to this node's own health checks, not counted as requests.", &s.self)
 	counter("warpstack_ntp_invalid_total", "NTP packets dropped as malformed or not client requests.", &s.invalid)
+	counter("warpstack_ntp_send_errors_total", "NTP replies dropped due to socket send errors.", &s.sendErrors)
 	gauge := func(name, help string, value func(Status) float64) {
 		reg.Collect(metrics.KindGauge, name, help, nil, func() []metrics.Sample {
 			return []metrics.Sample{{Value: value(s.status(time.Now()))}}
@@ -209,13 +225,21 @@ func Run(ctx context.Context, logger *slog.Logger, cfg Config) error {
 		u := &GeoUpdater{Dir: cfg.GeoDir, Token: cfg.GeoToken, Logger: logger}
 		start(func() { u.Run(ctx, srv) })
 	}
+	workers := max(1, runtime.GOMAXPROCS(0))
 	seen := make(map[netip.Addr]bool, len(cfg.Addrs))
 	for _, a := range cfg.Addrs {
 		if seen[a] {
 			continue
 		}
 		seen[a] = true
-		start(func() { listen.UDP(ctx, srv.logger, netip.AddrPortFrom(a, cfg.Port), srv.Serve) })
+		ap := netip.AddrPortFrom(a, cfg.Port)
+		if workers > 1 && listen.ReusePortSupported {
+			for range workers {
+				start(func() { listen.UDPReusePort(ctx, srv.logger, ap, srv.Serve) })
+			}
+		} else {
+			start(func() { listen.UDP(ctx, srv.logger, ap, srv.Serve) })
+		}
 	}
 	wg.Wait()
 	return nil

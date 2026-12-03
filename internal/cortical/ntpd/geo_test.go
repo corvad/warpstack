@@ -41,6 +41,14 @@ func TestTally(t *testing.T) {
 	if c, _ := tl.samples(now.Add(3 * time.Minute)); c != nil {
 		t.Errorf("an idle window reports nothing, got %+v", c)
 	}
+	w := newTally(now)
+	for range 10 {
+		w.addWeighted(kr, now, 16)
+	}
+	wc, wa := w.samples(now.Add(time.Minute))
+	if len(wc) != 1 || wc[0].Value != 160.0/60.0 || len(wa) != 1 || wa[0].Value != 160.0/60.0 {
+		t.Errorf("weighted tally: countries=%+v asns=%+v", wc, wa)
+	}
 }
 
 func TestGeoUpdater(t *testing.T) {
