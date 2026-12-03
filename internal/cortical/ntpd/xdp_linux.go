@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -142,6 +143,20 @@ func bpfAttachXDP(progFD, ifindex int, flags uint32) (int, error) {
 	binary.LittleEndian.PutUint32(attr[8:], bpfAttachTypeXDP)
 	binary.LittleEndian.PutUint32(attr[12:], flags)
 	return bpfSyscall(bpfLinkCreate, unsafe.Pointer(&attr[0]), uintptr(len(attr)))
+}
+
+func ifaceTXQueues(name string) int {
+	entries, err := os.ReadDir("/sys/class/net/" + name + "/queues")
+	if err != nil {
+		return 1
+	}
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "tx-") {
+			n++
+		}
+	}
+	return n
 }
 
 func findExternalInterface(nodeAddrs []netip.Addr) (*net.Interface, error) {
@@ -299,9 +314,16 @@ func startXDP(logger *slog.Logger, cfg Config) (*xdpFastPath, error) {
 		return nil, err
 	}
 
-	mode := "native"
-	linkFD, err := bpfAttachXDP(progFD, iface.Index, xdpFlagsDRVMode)
-	if err != nil {
+	txQueues := ifaceTXQueues(iface.Name)
+	var (
+		mode   string
+		linkFD int
+	)
+	if txQueues >= 2 {
+		mode = "native"
+		linkFD, err = bpfAttachXDP(progFD, iface.Index, xdpFlagsDRVMode)
+	}
+	if txQueues < 2 || err != nil {
 		mode = "generic"
 		linkFD, err = bpfAttachXDP(progFD, iface.Index, xdpFlagsSKBMode)
 		if err != nil {
