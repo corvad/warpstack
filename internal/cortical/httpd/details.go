@@ -44,6 +44,7 @@ var detailScalars = slices.Concat(
 		{"ntp", "max_offset_seconds", `max(abs(warpstack_ntp_clock_offset_seconds))`},
 		{"ntp", "max_root_dispersion_seconds", `max(warpstack_ntp_root_dispersion_seconds)`},
 		{"ntp", "synced_sites", `sum(warpstack_ntp_synced)`},
+		{"ntp", "busiest_cpu", `max(1 - sum by (node) (rate(warpstack_node_cpu_seconds_total{mode="idle"}[2m])) / sum by (node) (rate(warpstack_node_cpu_seconds_total[2m])))`},
 	},
 	[]detailQuery{
 		{"nts", "requests_per_second", `sum(rate(warpstack_nts_requests_total[1m]))`},
@@ -94,6 +95,7 @@ var detailSites = []detailQuery{
 	{"", "bgp_announcing", `max by (node) (warpstack_bgp_announcing)`},
 	{"", "bgp_sessions_up", `sum by (node) (warpstack_bgp_session_up)`},
 	{"", "bgp_sessions", `count by (node) (warpstack_bgp_session_up)`},
+	{"", "cpu", `1 - sum by (node) (rate(warpstack_node_cpu_seconds_total{mode="idle"}[2m])) / sum by (node) (rate(warpstack_node_cpu_seconds_total[2m]))`},
 }
 
 const (

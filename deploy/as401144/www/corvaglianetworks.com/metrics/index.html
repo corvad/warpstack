@@ -301,7 +301,7 @@ td.n {
 
     <h2>Sites</h2>
     <table>
-        <thead><tr><th>Site</th><th>NTP</th><th>NTP, 24h avg</th><th>Roughtime</th><th>STUN</th><th>Offset</th><th>Stratum</th><th>BGP</th></tr></thead>
+        <thead><tr><th>Site</th><th>NTP</th><th>NTP, 24h avg</th><th>Roughtime</th><th>STUN</th><th>Offset</th><th>Stratum</th><th>CPU</th><th>BGP</th></tr></thead>
         <tbody id="sites"></tbody>
     </table>
 
@@ -368,7 +368,8 @@ const ROWS = {
         ["Sites with traffic", "sites", count],
         ["Sites synchronised", "synced_sites", count],
         ["Largest clock offset", "max_offset_seconds", ms],
-        ["Largest root dispersion", "max_root_dispersion_seconds", ms]
+        ["Largest root dispersion", "max_root_dispersion_seconds", ms],
+        ["Busiest site CPU", "busiest_cpu", (v) => pct.format(v)]
     ],
     nts: [
         ["Requests now", "requests_per_second", rate],
@@ -476,6 +477,7 @@ function render(d) {
         cell(num(s.stun) ? rate(s.stun) : "–", "n"),
         cell(num(s.offset) ? ms(s.offset) : "–", "n"),
         cell(s.synced === 0 ? "unsynced" : num(s.stratum) ? String(s.stratum) : "–", "n"),
+        cell(num(s.cpu) ? pct.format(s.cpu) : "–", "n"),
         cell(siteBGP(s), "n")
     )));
     if (d.flow) {
