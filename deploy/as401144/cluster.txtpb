@@ -57,6 +57,11 @@ services {
   addresses: "23.165.68.42"
   addresses: "2602:81e:e000::42"
 }
+services {
+  name: "stun"
+  addresses: "23.165.68.43"
+  addresses: "2602:81e:e000::43"
+}
 time_sources {
   servers: "time.nist.gov"
   servers: "ptbtime1.ptb.de"
