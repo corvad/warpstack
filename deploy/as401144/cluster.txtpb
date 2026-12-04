@@ -45,6 +45,7 @@ sites { name: "icn" communities: "64600:3257" communities: "64600:3356" communit
 sites { name: "mad" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:6939" communities: "20473:6000:6939" communities: "0:6939" }
 sites { name: "tlv" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 sites { name: "scl" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" communities: "64600:7195" communities: "20473:6000:7195" }
+sites { name: "yyz" communities: "64600:3257" communities: "64600:3356" communities: "64600:3549" communities: "64600:4637" }
 services {
   name: "http"
   addresses: "23.165.68.3"
@@ -77,6 +78,15 @@ time_sources {
   servers: "time-b-g.nist.gov"
   servers: "tick.usno.navy.mil"
   servers: "tock.usno.navy.mil"
+}
+time_sources {
+  sites: "yyz"
+  servers: "time.apple.com"
+  servers: "time.nrc.ca"
+  servers: "bonehed.lcs.mit.edu"
+  servers: "time-a-g.nist.gov"
+  servers: "time-b-g.nist.gov"
+  servers: "tick.usno.navy.mil"
 }
 time_sources {
   sites: "mia"
