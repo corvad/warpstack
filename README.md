@@ -9,13 +9,15 @@ Each piece runs as its own systemd unit off the same binary.
 ```
 bgpd, netd    GoBGP; peers and prefixes come from the cluster config
 dnsd          authoritative DNS for deploy/*/zones
-httpd         static sites, redirects, proxies; ACME HTTP-01 on every node
-ntpd          NTP off chrony's clock, recvmmsg batching, per-client limits
+httpd         static sites (custom 404.html, Cache-Control, gzip), redirects, proxies, /api/metrics.json; ACME HTTP-01
+ntpd          NTP off chrony's clock, eBPF XDP fast path (DRV/SKB), recvmmsg batching, per-client limits
 nts           NTS-KE on 4460 and authenticated NTP (RFC 8915)
 roughtime     Google, IETF drafts 01-19 and RFC 10049, ports 2002 and 5319
 stund         STUN on 3478
 mesh          WireGuard between every node
-gossipd       ships releases and config over the mesh
+gossipd       ships releases, TLS certs, and external sites over the mesh
+sites         signed external static site deploys (site-scoped Ed25519 keys) via deploy.corvaglianetworks.com
+sysupdate     automated weekly OS package upgrades and staggered, BGP-drained, mesh-gated reboots
 drone         containers with containerd and gVisor
 sickbay       health checks; pulls BGP routes when a local service fails
 ```
@@ -33,9 +35,12 @@ make deploy IP=x.x.x.x  join one node
 
 ## Live
 
+- https://corvaglianetworks.com
 - https://time.corvaglianetworks.com
 - https://stun.corvaglianetworks.com
 - https://corvaglianetworks.com/metrics/
+- https://corvaglianetworks.com/privacy/
+- https://corvaglia.dev
 
 ## Todo
 
@@ -43,3 +48,7 @@ make deploy IP=x.x.x.x  join one node
 - topology: pick mesh edges from RTT and loss
 - transporter: edge proxy over the backbone
 - CLI and web UI
+
+## License
+
+A lot of what is in this repo is specific to running an anycast network, but if you'd like to reuse any of the code it is licensed under the MIT License in the [LICENSE](./LICENSE) file.
