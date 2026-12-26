@@ -21,3 +21,5 @@ deploy  IN AAAA 2602:81e:e000::44
 grafana IN CNAME corvaglianetworks.com.
 authenticate IN CNAME corvaglianetworks.com.
 time    IN TXT  "bIlVqn9yKTvIwA82hs+7DZkb9nE95uEUSKAV2Iegab4="
+store   IN CNAME shops.myshopify.com
+shopify_verification_store  IN TXT JO1ZQO4N
