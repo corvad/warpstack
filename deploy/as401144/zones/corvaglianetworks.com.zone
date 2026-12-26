@@ -1,5 +1,5 @@
 $TTL 3600
-@  IN SOA  ns1.as401144.net. hostmaster.as401144.net. 2026120302 3600 600 1209600 300
+@  IN SOA  ns1.as401144.net. hostmaster.as401144.net. 2026122501 3600 600 1209600 300
 @  IN NS   ns1.as401144.net.
 @  IN NS   ns2.as401144.net.
 @  IN A    23.165.68.3
@@ -7,8 +7,11 @@ $TTL 3600
 @  IN TXT "google-site-verification=rT_GVFvg8Egydv1pi2qzW1txC6-dJznzod56iJXDtSw"
 @  IN MX 1 smtp.google.com.
 @  IN TXT "v=spf1 include:_spf.google.com ~all"
-google._domainkey IN TXT "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtr5YBQ8re5EQJZnKJdGMjb/i2RY6xfJpLKm26q3gLGdMGskFp9J1lRgsNTm//m4pdHltja0Wc9ThBrjyRQe5ZdSmSnl/UxORWzZb9hrXm1XBIVXKUd3ckAAahEeiMyq8jHtStDJGmeGCWWZfCGSa7K0uW2ouZt5poznuHVSt/oiktsOnMuCKj6KBjF7kaBO9XRE72VsJi/YdY0JBEhqXrGwqc2tIjY2RmQ87I0KNZEhs4Lz9BFqidBTGtxowohQQDFP38JwN7roCTA1c2kNUsIK4IRsD8MPRmsm88IeKs1Jb4ob+i/O32cZkoihsK88usVdKOIIZ5kQNGVH/o60nMwIDAQAB"
-_dmarc  IN TXT  "v=DMARC1; p=quarantine; adkim=r; aspf=r;"
+google._domainkey IN TXT (
+    "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtr5YBQ8re5EQJZnKJdGMjb/i2RY6xfJpLKm26q3gLGdMGskFp9J1lRgsNTm//m4pdHltja0Wc9ThBrjyRQe5ZdSmSnl/UxORWzZb9hrXm1XBIVXKUd3ckAAahEeiMyq8jHtStDJGmeGCWWZfCGSa7K0uW2"
+    "ouZt5poznuHVSt/oiktsOnMuCKj6KBjF7kaBO9XRE72VsJi/YdY0JBEhqXrGwqc2tIjY2RmQ87I0KNZEhs4Lz9BFqidBTGtxowohQQDFP38JwN7roCTA1c2kNUsIK4IRsD8MPRmsm88IeKs1Jb4ob+i/O32cZkoihsK88usVdKOIIZ5kQNGVH/o60nMwIDAQAB"
+)
+_dmarc  IN TXT  "v=DMARC1; p=quarantine; adkim=r; aspf=r; rua=mailto:dmarc@corvaglianetworks.com;"
 time    IN A    23.165.68.42
 time    IN AAAA 2602:81e:e000::42
 stun    IN A    23.165.68.43
@@ -17,4 +20,4 @@ deploy  IN A    23.165.68.44
 deploy  IN AAAA 2602:81e:e000::44
 grafana IN CNAME corvaglianetworks.com.
 authenticate IN CNAME corvaglianetworks.com.
-time.corvaglianetworks.com. 3600 IN TXT "bIlVqn9yKTvIwA82hs+7DZkb9nE95uEUSKAV2Iegab4="
+time    IN TXT  "bIlVqn9yKTvIwA82hs+7DZkb9nE95uEUSKAV2Iegab4="
