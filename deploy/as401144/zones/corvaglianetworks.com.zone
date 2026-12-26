@@ -4,6 +4,7 @@ $TTL 3600
 @  IN NS   ns2.as401144.net.
 @  IN A    23.165.68.3
 @  IN AAAA 2602:81e:e000::3
+@  IN TXT "google-site-verification=rT_GVFvg8Egydv1pi2qzW1txC6-dJznzod56iJXDtSw"
 time    IN A    23.165.68.42
 time    IN AAAA 2602:81e:e000::42
 stun    IN A    23.165.68.43
