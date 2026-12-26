@@ -8,6 +8,7 @@ $TTL 3600
 @  IN MX 1 smtp.google.com.
 @  IN TXT "v=spf1 include:_spf.google.com ~all"
 google._domainkey IN TXT "v=DKIM1; k=rsa; p=MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtr5YBQ8re5EQJZnKJdGMjb/i2RY6xfJpLKm26q3gLGdMGskFp9J1lRgsNTm//m4pdHltja0Wc9ThBrjyRQe5ZdSmSnl/UxORWzZb9hrXm1XBIVXKUd3ckAAahEeiMyq8jHtStDJGmeGCWWZfCGSa7K0uW2ouZt5poznuHVSt/oiktsOnMuCKj6KBjF7kaBO9XRE72VsJi/YdY0JBEhqXrGwqc2tIjY2RmQ87I0KNZEhs4Lz9BFqidBTGtxowohQQDFP38JwN7roCTA1c2kNUsIK4IRsD8MPRmsm88IeKs1Jb4ob+i/O32cZkoihsK88usVdKOIIZ5kQNGVH/o60nMwIDAQAB"
+_dmarc  IN TXT  "v=DMARC1; p=quarantine; adkim=r; aspf=r;"
 time    IN A    23.165.68.42
 time    IN AAAA 2602:81e:e000::42
 stun    IN A    23.165.68.43
